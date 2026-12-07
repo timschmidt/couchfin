@@ -10,6 +10,7 @@ mod api;
 mod collate;
 mod imgcache;
 mod player;
+mod projector;
 mod remote;
 mod signin;
 mod sound;
@@ -539,6 +540,16 @@ enum SettingId {
     Info,
     RemoteSetup,
     RemoteReset,
+    // Settings → Projector (projector.rs)
+    AutoKeystone,
+    Keystone,
+    AutoFocus,
+    FocusAdjust,
+    ThermalFocus,
+    Projection,
+    ColorTemp,
+    ImageMode,
+    HdmiInput,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1669,6 +1680,89 @@ impl App {
     }
 
     // ---------------------------------------------------------------- settings
+    /// Settings categories; "Projector" only on a projector (projector.rs).
+    fn settings_cats() -> Vec<&'static str> {
+        let mut c = vec!["Playback", "Remote", "Sound", "Display", "Account"];
+        if projector::present() {
+            c.push("Projector");
+        }
+        c.push("About");
+        c
+    }
+
+    /// Settings → Projector rows, read from the hardware each time.
+    fn projector_rows() -> Vec<(SettingId, &'static str, String, &'static str)> {
+        let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+        let pick = |list: &[&str], i: Option<i32>, base: i32| {
+            i.and_then(|i| list.get((i - base) as usize)).map_or("?".to_string(), |s| s.to_string())
+        };
+        let auto_ks = projector::flag("auto_keystone");
+        let mut rows = vec![
+            (
+                SettingId::AutoKeystone,
+                "Automatic keystone",
+                on(auto_ks),
+                "Straightens the picture by itself when the projector is tilted up or down.",
+            ),
+            (
+                SettingId::Keystone,
+                "Keystone",
+                projector::get_int("keystone").map_or("?".into(), |v| format!("{v:+}")),
+                if auto_ks {
+                    "Set by automatic keystone. Choosing a value here turns automatic keystone off."
+                } else {
+                    "Squares the picture when the projector points up or down at the screen."
+                },
+            ),
+            (
+                SettingId::AutoFocus,
+                "Automatic focus",
+                on(projector::flag("autofocus")),
+                "Focuses the picture by itself after the projector is moved or switched on.",
+            ),
+            (
+                SettingId::FocusAdjust,
+                "Adjust focus",
+                projector::get_int("focus_position").map_or(String::new(), |p| format!("Position {p}")),
+                "Press OK, then ◀ ▶ to focus (▲ ▼ for big steps). OK or Back when it's sharp.",
+            ),
+            (
+                SettingId::ThermalFocus,
+                "Keep focus as it warms up",
+                on(projector::flag("thermal_focus")),
+                "Corrects the focus while the lens warms up during the first minutes.",
+            ),
+            (
+                SettingId::Projection,
+                "Picture orientation",
+                pick(&projector::PROJECTION, projector::get_int("projection"), 1),
+                "Front: on a table in front of the screen. Rear: behind a see-through screen. Ceiling: mounted upside down.",
+            ),
+            (
+                SettingId::ColorTemp,
+                "Colour temperature",
+                pick(&projector::COLOR_TEMP, projector::get_int("color_temp"), 1),
+                "Cool is bluer, warm is yellower.",
+            ),
+            (
+                SettingId::ImageMode,
+                "Brightness mode",
+                pick(&projector::IMAGE_MODE, projector::get_int("image_mode"), 0),
+                "Battery saver dims the light to play longer on battery.",
+            ),
+            (
+                SettingId::HdmiInput,
+                "HDMI input",
+                String::new(),
+                "Press OK to show what's plugged into the projector's HDMI port.",
+            ),
+        ];
+        if let Some(b) = projector::battery() {
+            rows.push((SettingId::Info, "Battery", b, "The projector's battery."));
+        }
+        rows
+    }
+
     fn open_settings(&mut self) {
         self.header_focus = None;
         self.ui.set_header_focus(-1);
@@ -1688,6 +1782,11 @@ impl App {
             _ => "Loud",
         };
         let key_desc = "What this remote button does while a video plays.";
+        let cat = match (cat, projector::present()) {
+            (5, true) => return Self::projector_rows(),
+            (c, true) if c > 5 => 6, // About
+            (c, _) => c,
+        };
         match cat {
             0 => vec![
                 (
@@ -1836,7 +1935,7 @@ impl App {
 
     fn render_settings(&mut self) {
         let Page::Settings { cat, focus, pane } = self.page else { return };
-        let cats = ["Playback", "Remote", "Sound", "Display", "Account", "About"];
+        let cats = Self::settings_cats();
         self.ui.set_settings_cats(ModelRc::from(Rc::new(VecModel::from(
             cats.iter().map(|c| SharedString::from(*c)).collect::<Vec<_>>(),
         ))));
@@ -1844,6 +1943,7 @@ impl App {
         let desc = match pane {
             0 => "Choose a category with ▲ ▼, then press ▶ or OK.".to_string(),
             2 => "▲ ▼ choose, OK to pick, Back to cancel.".to_string(),
+            3 => "◀ ▶ focus, ▲ ▼ big steps. OK or Back when it's sharp.".to_string(),
             _ => {
                 let (id, d) = rows.get(focus).map_or((None, ""), |r| (Some(r.0), r.3));
                 let how = match id {
@@ -1865,11 +1965,16 @@ impl App {
                         | SettingId::Profiles
                         | SettingId::UpNext
                         | SettingId::Autoplay
-                        | SettingId::SecondSub => "toggle",
+                        | SettingId::SecondSub
+                        | SettingId::AutoKeystone
+                        | SettingId::AutoFocus
+                        | SettingId::ThermalFocus => "toggle",
                         SettingId::SignOut
                         | SettingId::RemoteSetup
                         | SettingId::RemoteReset
-                        | SettingId::SaverPreview => "action",
+                        | SettingId::SaverPreview
+                        | SettingId::FocusAdjust
+                        | SettingId::HdmiInput => "action",
                         SettingId::Info => "info",
                         _ => "choice",
                     }
@@ -1889,7 +1994,8 @@ impl App {
             ))));
         }
         self.ui.set_settings_cat(cat as i32);
-        self.ui.set_settings_pane(pane as i32);
+        // pane 3 (adjusting focus) looks like the options pane
+        self.ui.set_settings_pane(if pane == 3 { 1 } else { pane } as i32);
         self.ui.set_settings_focus(focus as i32);
         self.ui.set_page("settings".into());
     }
@@ -1933,6 +2039,26 @@ impl App {
             SettingId::Conversion => (
                 CONVERSIONS.iter().map(|m| m.1.to_string()).collect(),
                 CONVERSIONS.iter().position(|m| m.0 == c.server_conversion).unwrap_or(0),
+            ),
+            SettingId::Keystone => {
+                let vals = projector::keystone_values();
+                let cur = projector::get_int("keystone").unwrap_or(0);
+                (
+                    vals.iter().map(|v| format!("{v:+}")).collect(),
+                    vals.iter().position(|v| *v >= cur).unwrap_or(vals.len() / 2),
+                )
+            }
+            SettingId::Projection => (
+                projector::PROJECTION.iter().map(|s| s.to_string()).collect(),
+                projector::get_int("projection").map_or(0, |v| (v - 1).max(0) as usize),
+            ),
+            SettingId::ColorTemp => (
+                projector::COLOR_TEMP.iter().map(|s| s.to_string()).collect(),
+                projector::get_int("color_temp").map_or(0, |v| (v - 1).max(0) as usize),
+            ),
+            SettingId::ImageMode => (
+                projector::IMAGE_MODE.iter().map(|s| s.to_string()).collect(),
+                projector::get_int("image_mode").map_or(0, |v| v.max(0) as usize),
             ),
             _ => return None,
         })
@@ -2528,14 +2654,33 @@ impl App {
     /// a value, so moving around can't change a setting by accident.
     fn settings_key(&mut self, k: &str) -> bool {
         let Page::Settings { cat, focus, pane } = self.page else { return false };
-        const N_CATS: usize = 6;
+        let n_cats = Self::settings_cats().len();
         if pane == 0 {
             match k {
                 "up" if cat > 0 => self.page = Page::Settings { cat: cat - 1, focus: 0, pane },
-                "down" if cat + 1 < N_CATS => self.page = Page::Settings { cat: cat + 1, focus: 0, pane },
+                "down" if cat + 1 < n_cats => self.page = Page::Settings { cat: cat + 1, focus: 0, pane },
                 "right" | "ok" => self.page = Page::Settings { cat, focus: 0, pane: 1 },
                 "up" | "down" | "left" => return true,
                 _ => return false,
+            }
+            self.render_settings();
+            return true;
+        }
+        if pane == 3 {
+            let step = match k {
+                "left" => -projector::FOCUS_FINE,
+                "right" => projector::FOCUS_FINE,
+                "down" => -projector::FOCUS_COARSE,
+                "up" => projector::FOCUS_COARSE,
+                "ok" | "back" => {
+                    self.page = Page::Settings { cat, focus, pane: 1 };
+                    self.render_settings();
+                    return true;
+                }
+                _ => return false,
+            };
+            if let Err(e) = projector::focus_step(step) {
+                self.status(format!("Couldn't focus: {e}"));
             }
             self.render_settings();
             return true;
@@ -2641,6 +2786,22 @@ impl App {
                     self.start_saver();
                     return true;
                 }
+                SettingId::AutoKeystone | SettingId::AutoFocus | SettingId::ThermalFocus => {
+                    let attr = match id {
+                        SettingId::AutoKeystone => "auto_keystone",
+                        SettingId::AutoFocus => "autofocus",
+                        _ => "thermal_focus",
+                    };
+                    if let Err(e) = projector::toggle(attr) {
+                        self.status(format!("Couldn't change it: {e}"));
+                    }
+                }
+                SettingId::FocusAdjust => self.page = Page::Settings { cat, focus, pane: 3 },
+                SettingId::HdmiInput => {
+                    if let Err(e) = projector::set("hdmi_input", 1) {
+                        self.status(format!("Couldn't switch: {e}"));
+                    }
+                }
                 _ => {
                     self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
                     self.page = Page::Settings { cat, focus, pane: 2 };
@@ -2672,6 +2833,22 @@ impl App {
             SettingId::Conversion => cfg.server_conversion = CONVERSIONS[i.min(CONVERSIONS.len() - 1)].0.into(),
             SettingId::Screensaver => cfg.screensaver_min = SAVER_MINS[i.min(SAVER_MINS.len() - 1)].1,
             SettingId::SaverStyle => cfg.screensaver_style = SAVER_STYLES[i.min(SAVER_STYLES.len() - 1)].0.into(),
+            SettingId::Keystone | SettingId::Projection | SettingId::ColorTemp | SettingId::ImageMode => {
+                let r = match id {
+                    SettingId::Keystone => {
+                        let v = projector::keystone_values();
+                        // a manual value only sticks with automatic keystone off
+                        let _ = projector::set("auto_keystone", 0);
+                        projector::set("keystone", v[i.min(v.len() - 1)])
+                    }
+                    SettingId::Projection => projector::set("projection", i.min(3) + 1),
+                    SettingId::ColorTemp => projector::set("color_temp", i.min(2) + 1),
+                    _ => projector::set("image_mode", i.min(2)),
+                };
+                if let Err(e) = r {
+                    self.status(format!("Couldn't change it: {e}"));
+                }
+            }
             _ => {}
         }
     }
@@ -4047,7 +4224,7 @@ impl App {
             return true;
         }
         // settings handles Back itself (options pane -> category list)
-        if matches!(self.page, Page::Settings { pane: 1 | 2, .. }) {
+        if matches!(self.page, Page::Settings { pane: 1..=3, .. }) {
             return self.settings_key(k);
         }
         if k == "back" && matches!(self.page, Page::Grid { zone: Zone::Bar(_) | Zone::Menu(..) | Zone::Rail(_), .. }) {

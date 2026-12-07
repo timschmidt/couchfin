@@ -11,7 +11,8 @@ All notable changes are listed here. The format follows
   ◀ ▶, focus compensation while warming up, picture orientation, colour temperature,
   brightness mode, the HDMI input and the battery level.
 - Projector → HDMI input asks first ("Stay here" is the default): the light engine has no
-  command to switch back, so only turning the projector off and on returns to Couchfin.
+  command to switch back, so coming back restarts the projector: Bluetooth on the remote
+  twice (into the projector's own speaker mode and out), or turning it off and on.
 
 ## [Unreleased]
 

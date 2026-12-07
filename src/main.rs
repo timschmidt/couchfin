@@ -1754,8 +1754,8 @@ impl App {
                 SettingId::HdmiInput,
                 "HDMI input",
                 String::new(),
-                "Shows what's plugged into the HDMI port. There's no way back from there \
-                 but turning the projector off and on (hold the power button).",
+                "Shows what's plugged into the HDMI port. Coming back restarts the projector: \
+                 press Bluetooth on the remote twice, or turn it off and on.",
             ),
         ];
         if let Some(b) = projector::battery() {
@@ -2062,7 +2062,7 @@ impl App {
             ),
             // the light engine has no command to switch back: make it a deliberate second choice
             SettingId::HdmiInput => {
-                (vec!["Stay here".into(), "Switch to HDMI (power off and on to come back)".into()], 0)
+                (vec!["Stay here".into(), "Switch to HDMI (coming back restarts the projector)".into()], 0)
             }
             _ => return None,
         })

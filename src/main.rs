@@ -1754,7 +1754,8 @@ impl App {
                 SettingId::HdmiInput,
                 "HDMI input",
                 String::new(),
-                "Press OK to show what's plugged into the projector's HDMI port.",
+                "Shows what's plugged into the HDMI port. There's no way back from there \
+                 but turning the projector off and on (hold the power button).",
             ),
         ];
         if let Some(b) = projector::battery() {
@@ -1973,8 +1974,7 @@ impl App {
                         | SettingId::RemoteSetup
                         | SettingId::RemoteReset
                         | SettingId::SaverPreview
-                        | SettingId::FocusAdjust
-                        | SettingId::HdmiInput => "action",
+                        | SettingId::FocusAdjust => "action",
                         SettingId::Info => "info",
                         _ => "choice",
                     }
@@ -2060,6 +2060,10 @@ impl App {
                 projector::IMAGE_MODE.iter().map(|s| s.to_string()).collect(),
                 projector::get_int("image_mode").map_or(0, |v| v.max(0) as usize),
             ),
+            // the light engine has no command to switch back: make it a deliberate second choice
+            SettingId::HdmiInput => {
+                (vec!["Stay here".into(), "Switch to HDMI (power off and on to come back)".into()], 0)
+            }
             _ => return None,
         })
     }
@@ -2797,11 +2801,6 @@ impl App {
                     }
                 }
                 SettingId::FocusAdjust => self.page = Page::Settings { cat, focus, pane: 3 },
-                SettingId::HdmiInput => {
-                    if let Err(e) = projector::set("hdmi_input", 1) {
-                        self.status(format!("Couldn't switch: {e}"));
-                    }
-                }
                 _ => {
                     self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
                     self.page = Page::Settings { cat, focus, pane: 2 };
@@ -2847,6 +2846,11 @@ impl App {
                 };
                 if let Err(e) = r {
                     self.status(format!("Couldn't change it: {e}"));
+                }
+            }
+            SettingId::HdmiInput if i == 1 => {
+                if let Err(e) = projector::set("hdmi_input", 1) {
+                    self.status(format!("Couldn't switch: {e}"));
                 }
             }
             _ => {}

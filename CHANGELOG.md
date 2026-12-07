@@ -10,6 +10,8 @@ All notable changes are listed here. The format follows
   Capsule II's `nebula-mcu`): automatic and manual keystone, automatic focus, focusing with
   ◀ ▶, focus compensation while warming up, picture orientation, colour temperature,
   brightness mode, the HDMI input and the battery level.
+- Projector → HDMI input asks first ("Stay here" is the default): the light engine has no
+  command to switch back, so only turning the projector off and on returns to Couchfin.
 
 ## [Unreleased]
 

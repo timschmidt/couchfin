@@ -1,6 +1,6 @@
 //! Signing in without a terminal: a server address, a user name and a password, typed with
 //! the remote (an on-screen keyboard) or a real keyboard. Also used on its own to change the
-//! server when none was found on the network.
+//! server when none was found on the network, and for a Wi-Fi network's password.
 
 /// The on-screen keyboard: four rows of ten, then a row of wide keys.
 pub const LETTERS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm.-_"];
@@ -34,6 +34,8 @@ pub struct SignIn {
     pub symbols: bool,
     /// only the server (no server was found, or "Change server")
     pub server_only: bool,
+    /// a Wi-Fi network's password: only the password field (wifi.rs)
+    pub wifi: Option<String>,
     pub error: String,
     pub busy: bool,
 }
@@ -47,7 +49,15 @@ impl SignIn {
         s
     }
 
+    /// The password for Wi-Fi network `ssid`.
+    pub fn wifi(ssid: &str) -> SignIn {
+        SignIn { wifi: Some(ssid.to_string()), focus: PASSWORD, ..Default::default() }
+    }
+
     fn rows(&self) -> &'static [usize] {
+        if self.wifi.is_some() {
+            return &[PASSWORD, BUTTON];
+        }
         if self.server_only { &[SERVER, BUTTON] } else { &[SERVER, USER, PASSWORD, BUTTON] }
     }
 
@@ -147,6 +157,11 @@ impl SignIn {
     }
 
     fn problem(&self) -> Option<String> {
+        if self.wifi.is_some() {
+            // WPA needs 8 to 63 characters; WEP keys are shorter but long gone
+            let n = self.fields[PASSWORD].chars().count();
+            return (n < 8).then(|| "Wi-Fi passwords have at least 8 characters".into());
+        }
         if self.fields[SERVER].trim().is_empty() {
             return Some("Type the server's address first".into());
         }
@@ -230,6 +245,20 @@ mod tests {
         assert_eq!(s.error, "Type the server's address first");
         let mut s = SignIn::new("nas", true);
         assert_eq!(press_all(&mut s, "down ok"), Step::Submit, "changing the server needs only the address");
+    }
+
+    #[test]
+    fn a_wifi_password_is_the_only_field() {
+        let mut s = SignIn::wifi("Home");
+        assert_eq!(s.focus, PASSWORD);
+        press_all(&mut s, "char:s char:h char:o char:r char:t");
+        assert_eq!(press_all(&mut s, "down ok"), Step::Typing, "too short for WPA");
+        assert_eq!(s.error, "Wi-Fi passwords have at least 8 characters");
+        assert_eq!(press_all(&mut s, "up up"), Step::Typing);
+        assert_eq!(s.focus, PASSWORD, "no server or user field above it");
+        press_all(&mut s, "char:e char:r char:!");
+        assert_eq!(s.fields[PASSWORD], "shorter!");
+        assert_eq!(press_all(&mut s, "down ok"), Step::Submit);
     }
 
     #[test]

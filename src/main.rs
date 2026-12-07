@@ -14,6 +14,7 @@ mod projector;
 mod remote;
 mod signin;
 mod sound;
+mod wifi;
 
 use api::{Item, Jellyfin, Shelf as ApiShelf};
 use slint::{Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -434,9 +435,20 @@ fn new_app(ui: &AppWindow, cfg: api::Config, fullscreen: bool) -> App {
         remote_map: vec![],
         saver_preview: false,
         signin: None,
+        wifi_nets: vec![],
+        wifi_scanning: false,
+        wifi_now: None,
+        wifi_from_login: false,
         login_focus: 0,
         wheel: (0.0, 0.0),
     }
+}
+
+/// Whether Settings → Wi-Fi applies here (asked once: it runs nmcli). Never in tests, so they
+/// don't depend on the machine running them.
+fn wifi_present() -> bool {
+    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(test) && *PRESENT.get_or_init(wifi::present)
 }
 
 fn spawn<T: Send + 'static>(
@@ -550,6 +562,8 @@ enum SettingId {
     ColorTemp,
     ImageMode,
     HdmiInput,
+    // Settings → Wi-Fi (wifi.rs)
+    Wifi,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -742,6 +756,12 @@ struct App {
     saver_preview: bool,
     /// signing in with a password, or typing the server's address
     signin: Option<signin::SignIn>,
+    /// Settings → Wi-Fi: the last scan, and whether one is running
+    wifi_nets: Vec<wifi::Net>,
+    wifi_scanning: bool,
+    wifi_now: Option<String>,
+    /// Wi-Fi settings were opened from the sign-in screen: Back (or joining) returns there
+    wifi_from_login: bool,
     /// the sign-in page's buttons: 0 = password, 1 = change server
     login_focus: usize,
     /// mouse wheel movement not yet turned into a ▲ ▼ step
@@ -1235,6 +1255,11 @@ impl App {
     }
 
     fn back(&mut self) -> bool {
+        if self.wifi_from_login && self.stack.is_empty() {
+            self.wifi_from_login = false;
+            quick_connect(self);
+            return true;
+        }
         if let Some(prev) = self.stack.pop() {
             self.nav_gen += 1;
             self.page = prev.clone();
@@ -1683,11 +1708,130 @@ impl App {
     /// Settings categories; "Projector" only on a projector (projector.rs).
     fn settings_cats() -> Vec<&'static str> {
         let mut c = vec!["Playback", "Remote", "Sound", "Display", "Account"];
+        if wifi_present() {
+            c.push("Wi-Fi");
+        }
         if projector::present() {
             c.push("Projector");
         }
         c.push("About");
         c
+    }
+
+    /// Settings → Wi-Fi: the network we're on; OK lists the ones in range.
+    fn wifi_rows(&self) -> Vec<(SettingId, &'static str, String, &'static str)> {
+        let now = match (&self.wifi_now, self.wifi_scanning) {
+            (Some(n), _) => n.clone(),
+            (None, true) => "Looking…".into(),
+            (None, false) => "Not connected".into(),
+        };
+        vec![(
+            SettingId::Wifi,
+            "Network",
+            now,
+            "Press OK to choose a network. Saved networks join straight away; a new one asks for its password.",
+        )]
+    }
+
+    /// Scans for Wi-Fi networks in the background; the settings page updates when it's done.
+    fn wifi_scan(&mut self) {
+        if self.wifi_scanning {
+            return;
+        }
+        self.wifi_scanning = true;
+        spawn(
+            async {
+                tokio::task::spawn_blocking(|| (wifi::scan(), wifi::current()))
+                    .await
+                    .unwrap_or_else(|e| (Err(e.to_string()), None))
+            },
+            |app, (nets, now)| {
+                app.wifi_scanning = false;
+                app.wifi_now = now;
+                match nets {
+                    Ok(n) => app.wifi_nets = n,
+                    Err(e) => app.status(format!("Couldn't look for networks: {e}")),
+                }
+                if matches!(app.page, Page::Settings { .. }) && app.signin.is_none() {
+                    let n = app.wifi_nets.len();
+                    app.settings_pick = app.settings_pick.min(n);
+                    app.render_settings();
+                }
+            },
+        );
+    }
+
+    /// Picks network `i` of the list (past its end: "Scan again").
+    fn wifi_choose(&mut self, i: usize) {
+        let Some(net) = self.wifi_nets.get(i).cloned() else {
+            self.wifi_scan();
+            return;
+        };
+        if net.in_use {
+            self.status(format!("Already on {}", net.ssid));
+        } else if net.known || !net.secure {
+            self.wifi_connect(net, None);
+        } else {
+            self.signin = Some(signin::SignIn::wifi(&net.ssid));
+            self.render_signin();
+        }
+    }
+
+    fn wifi_connect(&mut self, net: wifi::Net, password: Option<String>) {
+        self.status(format!("Joining {}…", net.ssid));
+        let n = net.clone();
+        spawn(
+            async move {
+                tokio::task::spawn_blocking(move || wifi::connect(&n, password.as_deref()))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            move |app, r| match r {
+                Ok(()) => {
+                    app.signin = None;
+                    app.ui.set_signin_open(false);
+                    app.wifi_now = Some(net.ssid.clone());
+                    app.status(format!("Connected to {}", net.ssid));
+                    if app.wifi_from_login {
+                        app.wifi_from_login = false;
+                        app.stack.clear();
+                        quick_connect(app);
+                    } else {
+                        app.wifi_nets.clear();
+                        app.wifi_scan();
+                        app.render_settings();
+                    }
+                }
+                Err(e) => match &mut app.signin {
+                    Some(s) if s.wifi.is_some() => {
+                        s.busy = false;
+                        s.error = e;
+                        app.render_signin();
+                    }
+                    // a saved network whose password changed: ask for the new one
+                    _ if net.known && e == "Wrong password" => {
+                        app.signin = Some(signin::SignIn::wifi(&net.ssid));
+                        if let Some(s) = &mut app.signin {
+                            s.error = "The saved password didn't work: type the new one".into();
+                        }
+                        app.render_signin();
+                    }
+                    _ => app.status(format!("Couldn't join {}: {e}", net.ssid)),
+                },
+            },
+        );
+    }
+
+    /// The sign-in screen's Wi-Fi button: Settings → Wi-Fi on its own.
+    fn open_wifi_from_login(&mut self) {
+        let Some(cat) = Self::settings_cats().iter().position(|c| *c == "Wi-Fi") else { return };
+        self.wifi_from_login = true;
+        self.stack.clear();
+        self.header_focus = None;
+        self.ui.set_header_focus(-1);
+        self.page = Page::Settings { cat, focus: 0, pane: 1 };
+        self.wifi_scan();
+        self.render_settings();
     }
 
     /// Settings → Projector rows, read from the hardware each time.
@@ -1783,10 +1927,15 @@ impl App {
             _ => "Loud",
         };
         let key_desc = "What this remote button does while a video plays.";
-        let cat = match (cat, projector::present()) {
-            (5, true) => return Self::projector_rows(),
-            (c, true) if c > 5 => 6, // About
-            (c, _) => c,
+        let cat = match Self::settings_cats().get(cat).copied().unwrap_or("About") {
+            "Projector" => return Self::projector_rows(),
+            "Wi-Fi" => return self.wifi_rows(),
+            "Playback" => 0,
+            "Remote" => 1,
+            "Sound" => 2,
+            "Display" => 3,
+            "Account" => 4,
+            _ => 99, // About
         };
         match cat {
             0 => vec![
@@ -2060,6 +2209,11 @@ impl App {
                 projector::IMAGE_MODE.iter().map(|s| s.to_string()).collect(),
                 projector::get_int("image_mode").map_or(0, |v| v.max(0) as usize),
             ),
+            SettingId::Wifi => {
+                let mut l: Vec<String> = self.wifi_nets.iter().map(wifi::Net::label).collect();
+                l.push(if self.wifi_scanning { "Looking for networks…" } else { "Scan again" }.into());
+                (l, self.wifi_nets.iter().position(|n| n.in_use).unwrap_or(0))
+            }
             // the light engine has no command to switch back: make it a deliberate second choice
             SettingId::HdmiInput => {
                 (vec!["Stay here".into(), "Switch to HDMI (coming back restarts the projector)".into()], 0)
@@ -2173,6 +2327,19 @@ impl App {
     }
 
     /// The sign-in form: a password sign-in, or (server_only) a new server address.
+    /// The sign-in screen's buttons: changing the server only makes sense before anyone is
+    /// signed in here; Wi-Fi wherever there is Wi-Fi to set up.
+    fn login_buttons(&self) -> Vec<&'static str> {
+        let mut b = vec!["Sign in with a password"];
+        if self.login_return.is_none() {
+            b.push("Change server");
+        }
+        if wifi_present() {
+            b.push("Wi-Fi");
+        }
+        b
+    }
+
     fn open_signin(&mut self, server_only: bool) {
         self.signin = Some(signin::SignIn::new(&self.api.cfg.server, server_only));
         self.render_signin();
@@ -2195,6 +2362,21 @@ impl App {
         let Some(s) = &mut self.signin else { return };
         s.busy = true;
         s.error.clear();
+        if let Some(ssid) = s.wifi.clone() {
+            let pw = s.fields[signin::PASSWORD].clone();
+            let net = self.wifi_nets.iter().find(|n| n.ssid == ssid).cloned().unwrap_or(wifi::Net {
+                ssid,
+                signal: 0,
+                secure: true,
+                in_use: false,
+                known: false,
+            });
+            // typing a password replaces whatever was saved
+            let net = wifi::Net { known: false, ..net };
+            self.render_signin();
+            self.wifi_connect(net, Some(pw));
+            return;
+        }
         let (url, server_only) = (s.server_url(), s.server_only);
         let (user, pass) = (s.fields[signin::USER].trim().to_string(), s.fields[signin::PASSWORD].clone());
         let mut cfg = self.api.cfg.clone();
@@ -2265,8 +2447,9 @@ impl App {
             self.ui.set_signin_open(false);
             return;
         };
+        // a Wi-Fi password is typed letter by letter with the remote: show it
         let shown = |i: usize| -> SharedString {
-            if i == signin::PASSWORD {
+            if i == signin::PASSWORD && s.wifi.is_none() {
                 "•".repeat(s.fields[i].chars().count()).into()
             } else {
                 s.fields[i].clone().into()
@@ -2295,6 +2478,7 @@ impl App {
             .collect();
         self.ui.set_signin_keys(ModelRc::from(Rc::new(VecModel::from(keys))));
         self.ui.set_signin_server_only(s.server_only);
+        self.ui.set_signin_wifi(s.wifi.clone().unwrap_or_default().into());
         self.ui.set_signin_focus(s.focus as i32);
         self.ui.set_signin_kb(s.kb.map_or(-1, |k| k as i32));
         self.ui.set_signin_upper(s.upper);
@@ -2667,6 +2851,11 @@ impl App {
                 "up" | "down" | "left" => return true,
                 _ => return false,
             }
+            if let Page::Settings { cat, .. } = self.page
+                && Self::settings_cats().get(cat) == Some(&"Wi-Fi")
+            {
+                self.wifi_scan();
+            }
             self.render_settings();
             return true;
         }
@@ -2703,6 +2892,12 @@ impl App {
                     self.page = Page::Settings { cat, focus, pane: 1 };
                     self.render_settings();
                     self.pick_profile(self.settings_pick);
+                    return true;
+                }
+                "ok" if id == SettingId::Wifi => {
+                    self.page = Page::Settings { cat, focus, pane: 1 };
+                    self.render_settings();
+                    self.wifi_choose(self.settings_pick);
                     return true;
                 }
                 "ok" if id == SettingId::Pin => {
@@ -2801,6 +2996,11 @@ impl App {
                     }
                 }
                 SettingId::FocusAdjust => self.page = Page::Settings { cat, focus, pane: 3 },
+                SettingId::Wifi => {
+                    self.wifi_scan();
+                    self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
+                    self.page = Page::Settings { cat, focus, pane: 2 };
+                }
                 _ => {
                     self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
                     self.page = Page::Settings { cat, focus, pane: 2 };
@@ -4187,6 +4387,10 @@ impl App {
             return true;
         }
         self.arm_saver();
+        // a Wi-Fi password, over Settings or the sign-in screen
+        if self.signin.as_ref().is_some_and(|s| s.wifi.is_some()) {
+            return self.signin_key(k);
+        }
         if self.ui.get_page() == "login" {
             if self.signin.is_some() {
                 return self.signin_key(k);
@@ -4200,12 +4404,20 @@ impl App {
                         self.go_home();
                     }
                 }
-                // changing the server only makes sense before anyone is signed in here
-                "left" | "right" if self.login_return.is_none() => {
-                    self.login_focus = usize::from(k == "right");
+                "left" | "right" => {
+                    let n = self.login_buttons().len();
+                    self.login_focus = if k == "right" {
+                        (self.login_focus + 1).min(n - 1)
+                    } else {
+                        self.login_focus.saturating_sub(1)
+                    };
                     self.ui.set_login_focus(self.login_focus as i32);
                 }
-                "ok" => self.open_signin(self.login_focus == 1),
+                "ok" => match self.login_buttons().get(self.login_focus).copied() {
+                    Some("Change server") => self.open_signin(true),
+                    Some("Wi-Fi") => self.open_wifi_from_login(),
+                    _ => self.open_signin(false),
+                },
                 _ => {}
             }
             return true;
@@ -4218,6 +4430,9 @@ impl App {
         }
         if self.chooser.is_some() {
             return self.chooser_key(k);
+        }
+        if k == "home" && self.wifi_from_login {
+            return self.back();
         }
         if k == "home" && !matches!(self.page, Page::Home) {
             self.stack.clear();
@@ -4330,6 +4545,7 @@ fn quick_connect(app: &mut App) {
     app.ui.set_login_code("".into());
     app.ui.set_login_note("".into());
     app.ui.set_login_can_change_server(app.login_return.is_none());
+    app.ui.set_login_wifi(wifi_present());
     app.login_gen += 1;
     let gen_now = app.login_gen;
     LOGIN_GEN.store(gen_now, std::sync::atomic::Ordering::Relaxed);
@@ -4621,6 +4837,22 @@ mod tests {
         for k in ks.split_whitespace() {
             a.key(k);
         }
+    }
+
+    #[test]
+    fn a_wifi_password_is_typed_over_settings() {
+        let mut a = app(cfg(false));
+        a.open_settings();
+        a.wifi_nets = vec![wifi::Net { ssid: "Home".into(), signal: 70, secure: true, in_use: false, known: false }];
+        a.wifi_choose(0);
+        assert!(a.ui.get_signin_open());
+        assert_eq!(a.ui.get_signin_wifi(), "Home");
+        keys(&mut a, "char:p char:w");
+        assert_eq!(a.ui.get_signin_fields().row_data(2).unwrap(), "pw", "shown, not dots");
+        assert!(matches!(a.page, Page::Settings { pane: 0, .. }), "the keys went to the password");
+        keys(&mut a, "back");
+        assert!(a.signin.is_none() && !a.ui.get_signin_open());
+        assert!(matches!(a.page, Page::Settings { .. }), "back on Settings");
     }
 
     #[test]

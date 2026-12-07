@@ -564,6 +564,8 @@ export component AppWindow inherits Window {
     in property <bool> login-can-change-server: true;
     in property <bool> signin-open;
     in property <bool> signin-server-only;
+    in property <string> signin-wifi;     // a Wi-Fi network's name: only its password is asked
+    in property <bool> login-wifi;        // the sign-in screen offers Wi-Fi settings
     in property <[string]> signin-fields; // server, user, password (shown as dots)
     in property <int> signin-focus;       // 0..2 a field, 3 the button
     in property <int> signin-kb: -1;      // the on-screen keyboard's key, -1 = closed
@@ -911,7 +913,9 @@ export component AppWindow inherits Window {
             alignment: center;
             spacing: 16px;
             padding-top: 18px;
-            for b[i] in root.login-can-change-server ? ["Sign in with a password", "Change server"] : ["Sign in with a password"]: Rectangle {
+            for b[i] in root.login-can-change-server
+                ? (root.login-wifi ? ["Sign in with a password", "Change server", "Wi-Fi"] : ["Sign in with a password", "Change server"])
+                : (root.login-wifi ? ["Sign in with a password", "Wi-Fi"] : ["Sign in with a password"]): Rectangle {
                 Hit { what: "login"; a: i; b: 0; }
                 width: t.preferred-width + 48px;
                 height: 52px * Theme.scale;
@@ -922,126 +926,6 @@ export component AppWindow inherits Window {
                     color: i == root.login-focus ? #0d1117 : Theme.text;
                     font-size: 18px * Theme.scale;
                     font-weight: 700;
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- sign in: password / server
-    if root.page == "login" && root.signin-open: Rectangle {
-        background: #000000ee;
-        Rectangle {
-            property <length> pw: 760px * Theme.scale;
-            x: (parent.width - self.pw) / 2;
-            y: max(16px, (parent.height - self.height) / 2);
-            width: self.pw;
-            height: lay.preferred-height + 56px;
-            border-radius: 18px;
-            background: Theme.panel;
-            lay := VerticalLayout {
-                alignment: start;
-                padding: 28px;
-                spacing: 12px;
-                Text {
-                    text: root.signin-server-only ? "Your Jellyfin server" : "Sign in";
-                    color: Theme.text;
-                    font-size: 30px * Theme.scale;
-                    font-weight: 800;
-                }
-                if root.login-note != "" && root.signin-server-only: Text {
-                    text: root.login-note + " Type its address, for example 192.168.1.20 or jellyfin.example.com.";
-                    color: Theme.dim;
-                    font-size: 16px * Theme.scale;
-                    wrap: word-wrap;
-                }
-                for label[i] in ["Server", "User name", "Password"]: Rectangle {
-                    Hit { what: "signinfield"; a: i; b: 0; }
-                    visible: !root.signin-server-only || i == 0;
-                    height: self.visible ? 58px * Theme.scale : 0;
-                    HorizontalLayout {
-                        spacing: 14px;
-                        Text {
-                            width: 130px * Theme.scale;
-                            text: label;
-                            color: i == root.signin-focus ? Theme.text : Theme.dim;
-                            font-size: 18px * Theme.scale;
-                            vertical-alignment: center;
-                        }
-                        Rectangle {
-                            border-radius: 10px;
-                            background: Theme.tile;
-                            border-width: i == root.signin-focus ? 2px : 0px;
-                            border-color: Theme.accent;
-                            Text {
-                                x: 16px;
-                                width: parent.width - 32px;
-                                text: root.signin-fields[i] + (i == root.signin-focus ? "▏" : "");
-                                color: Theme.text;
-                                font-size: 20px * Theme.scale;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            if root.signin-fields[i] == "" && i != root.signin-focus: Text {
-                                x: 16px;
-                                text: i == 0 ? "http://192.168.1.20:8096" : "";
-                                color: #6e7681;
-                                font-size: 18px * Theme.scale;
-                            }
-                        }
-                    }
-                }
-                // the on-screen keyboard, for the remote
-                if root.signin-kb >= 0: Rectangle {
-                    height: 5 * 52px * Theme.scale;
-                    for key[i] in root.signin-keys: Rectangle {
-                        Hit { what: "signinkey"; a: i; b: 0; }
-                        property <length> kw: (parent.width - 9 * 6px) / 10;
-                        property <bool> wide: i >= 40;
-                        x: self.wide ? (i - 40) * 2 * (self.kw + 6px) : mod(i, 10) * (self.kw + 6px);
-                        y: (self.wide ? 4 : floor(i / 10)) * 52px * Theme.scale;
-                        width: self.wide ? 2 * self.kw + 6px : self.kw;
-                        height: 46px * Theme.scale;
-                        border-radius: 8px;
-                        background: i == root.signin-kb ? Theme.accent
-                            : (i == 40 && root.signin-upper) ? #58a6ff55 : Theme.tile;
-                        Text {
-                            text: key;
-                            color: i == root.signin-kb ? #0d1117 : Theme.text;
-                            font-size: (self.text.character-count > 1 ? 15px : 20px) * Theme.scale;
-                            font-weight: 600;
-                        }
-                    }
-                }
-                if root.signin-error != "": Text {
-                    text: root.signin-error;
-                    color: #ff7b72;
-                    font-size: 16px * Theme.scale;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 18px;
-                    Rectangle {
-                        width: 200px * Theme.scale;
-                        height: 52px * Theme.scale;
-                        border-radius: self.height / 2;
-                        Hit { what: "signinbtn"; }
-                        background: root.signin-focus == 3 ? Theme.accent : Theme.tile;
-                        Text {
-                            text: root.signin-busy ? "Checking…" : root.signin-server-only ? "Connect" : "Sign in";
-                            color: root.signin-focus == 3 ? #0d1117 : Theme.text;
-                            font-size: 18px * Theme.scale;
-                            font-weight: 700;
-                        }
-                    }
-                    Text {
-                        text: root.signin-kb >= 0 ? "◀ ▶ ▲ ▼ choose a key · OK types it · Back hides the keyboard"
-                            : "▲ ▼ choose · OK on a field opens the keyboard · or just type · Back to cancel";
-                        color: Theme.dim;
-                        font-size: 14px * Theme.scale;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
                 }
             }
         }
@@ -1883,6 +1767,127 @@ export component AppWindow inherits Window {
             font-size: 16px * Theme.scale;
             wrap: word-wrap;
             width: parent.width - self.x - Theme.margin;
+        }
+    }
+
+    // ---------------------------------------------------------------- sign in: password / server
+    // drawn above the pages: it also asks for Wi-Fi passwords over Settings
+    if root.signin-open && (root.page == "login" || root.signin-wifi != ""): Rectangle {
+        background: #000000ee;
+        Rectangle {
+            property <length> pw: 760px * Theme.scale;
+            x: (parent.width - self.pw) / 2;
+            y: max(16px, (parent.height - self.height) / 2);
+            width: self.pw;
+            height: lay.preferred-height + 56px;
+            border-radius: 18px;
+            background: Theme.panel;
+            lay := VerticalLayout {
+                alignment: start;
+                padding: 28px;
+                spacing: 12px;
+                Text {
+                    text: root.signin-wifi != "" ? "Wi-Fi: " + root.signin-wifi : root.signin-server-only ? "Your Jellyfin server" : "Sign in";
+                    color: Theme.text;
+                    font-size: 30px * Theme.scale;
+                    font-weight: 800;
+                }
+                if root.login-note != "" && root.signin-server-only: Text {
+                    text: root.login-note + " Type its address, for example 192.168.1.20 or jellyfin.example.com.";
+                    color: Theme.dim;
+                    font-size: 16px * Theme.scale;
+                    wrap: word-wrap;
+                }
+                for label[i] in ["Server", "User name", "Password"]: Rectangle {
+                    Hit { what: "signinfield"; a: i; b: 0; }
+                    visible: root.signin-wifi != "" ? i == 2 : (!root.signin-server-only || i == 0);
+                    height: self.visible ? 58px * Theme.scale : 0;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Text {
+                            width: 130px * Theme.scale;
+                            text: label;
+                            color: i == root.signin-focus ? Theme.text : Theme.dim;
+                            font-size: 18px * Theme.scale;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            border-radius: 10px;
+                            background: Theme.tile;
+                            border-width: i == root.signin-focus ? 2px : 0px;
+                            border-color: Theme.accent;
+                            Text {
+                                x: 16px;
+                                width: parent.width - 32px;
+                                text: root.signin-fields[i] + (i == root.signin-focus ? "▏" : "");
+                                color: Theme.text;
+                                font-size: 20px * Theme.scale;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if root.signin-fields[i] == "" && i != root.signin-focus: Text {
+                                x: 16px;
+                                text: i == 0 ? "http://192.168.1.20:8096" : "";
+                                color: #6e7681;
+                                font-size: 18px * Theme.scale;
+                            }
+                        }
+                    }
+                }
+                // the on-screen keyboard, for the remote
+                if root.signin-kb >= 0: Rectangle {
+                    height: 5 * 52px * Theme.scale;
+                    for key[i] in root.signin-keys: Rectangle {
+                        Hit { what: "signinkey"; a: i; b: 0; }
+                        property <length> kw: (parent.width - 9 * 6px) / 10;
+                        property <bool> wide: i >= 40;
+                        x: self.wide ? (i - 40) * 2 * (self.kw + 6px) : mod(i, 10) * (self.kw + 6px);
+                        y: (self.wide ? 4 : floor(i / 10)) * 52px * Theme.scale;
+                        width: self.wide ? 2 * self.kw + 6px : self.kw;
+                        height: 46px * Theme.scale;
+                        border-radius: 8px;
+                        background: i == root.signin-kb ? Theme.accent
+                            : (i == 40 && root.signin-upper) ? #58a6ff55 : Theme.tile;
+                        Text {
+                            text: key;
+                            color: i == root.signin-kb ? #0d1117 : Theme.text;
+                            font-size: (self.text.character-count > 1 ? 15px : 20px) * Theme.scale;
+                            font-weight: 600;
+                        }
+                    }
+                }
+                if root.signin-error != "": Text {
+                    text: root.signin-error;
+                    color: #ff7b72;
+                    font-size: 16px * Theme.scale;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 18px;
+                    Rectangle {
+                        width: 200px * Theme.scale;
+                        height: 52px * Theme.scale;
+                        border-radius: self.height / 2;
+                        Hit { what: "signinbtn"; }
+                        background: root.signin-focus == 3 ? Theme.accent : Theme.tile;
+                        Text {
+                            text: root.signin-busy ? (root.signin-wifi != "" ? "Joining…" : "Checking…") : (root.signin-server-only || root.signin-wifi != "") ? "Connect" : "Sign in";
+                            color: root.signin-focus == 3 ? #0d1117 : Theme.text;
+                            font-size: 18px * Theme.scale;
+                            font-weight: 700;
+                        }
+                    }
+                    Text {
+                        text: root.signin-kb >= 0 ? "◀ ▶ ▲ ▼ choose a key · OK types it · Back hides the keyboard"
+                            : "▲ ▼ choose · OK on a field opens the keyboard · or just type · Back to cancel";
+                        color: Theme.dim;
+                        font-size: 14px * Theme.scale;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
         }
     }
 

@@ -10,7 +10,8 @@ All notable changes are listed here. The format follows
   (strongest first, saved ones marked), joins saved and open networks with OK, and asks for a
   new network's password with the on-screen keyboard (shown as typed: it's entered key by
   key with the remote). The sign-in screen has a Wi-Fi button too, for a first start without
-  a network; joining returns to sign-in.
+  a network; joining returns to sign-in and looks for servers on the new network. With no
+  network at all, the first start offers Wi-Fi instead of asking for a server address.
 - Settings → Projector, on projectors with a light-engine driver in sysfs (the Anker Nebula
   Capsule II's `nebula-mcu`): automatic and manual keystone, automatic focus, focusing with
   ◀ ▶, focus compensation while warming up, picture orientation, colour temperature,

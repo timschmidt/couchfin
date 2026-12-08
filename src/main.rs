@@ -1257,7 +1257,7 @@ impl App {
     fn back(&mut self) -> bool {
         if self.wifi_from_login && self.stack.is_empty() {
             self.wifi_from_login = false;
-            quick_connect(self);
+            login_again(self);
             return true;
         }
         if let Some(prev) = self.stack.pop() {
@@ -1795,7 +1795,7 @@ impl App {
                     if app.wifi_from_login {
                         app.wifi_from_login = false;
                         app.stack.clear();
-                        quick_connect(app);
+                        login_again(app);
                     } else {
                         app.wifi_nets.clear();
                         app.wifi_scan();
@@ -4499,7 +4499,14 @@ fn start(ui_weak: slint::Weak<AppWindow>) {
     let api = with_app_get(|a| a.api.clone());
     if api.cfg.server.is_empty() {
         with_app(|a| a.ui.set_loading_text("Looking for Jellyfin servers on your network…".into()));
-        spawn(api::discover(Duration::from_secs(2)), move |app, found| match found.first() {
+        let search = async {
+            let found = api::discover(Duration::from_secs(2)).await;
+            // no server and no network at all: joining Wi-Fi comes first
+            let offline = found.is_empty()
+                && tokio::task::spawn_blocking(|| wifi_present() && !wifi::online()).await.unwrap_or(false);
+            (found, offline)
+        };
+        spawn(search, move |app, (found, offline)| match found.first() {
             Some(f) => {
                 eprintln!("[discover] {} at {}", f.name, f.address);
                 app.api.cfg.server = f.address.clone();
@@ -4508,12 +4515,20 @@ fn start(ui_weak: slint::Weak<AppWindow>) {
                 slint::Timer::single_shot(Duration::ZERO, move || start(ui_weak));
             }
             None => {
-                // nothing answered on the network: ask for the address
                 app.ui.set_page("login".into());
                 app.ui.set_login_code("".into());
-                app.ui.set_login_note("No Jellyfin server answered on this network.".into());
                 app.ui.set_login_can_change_server(true);
-                app.open_signin(true);
+                app.ui.set_login_wifi(wifi_present());
+                if offline {
+                    // the server dialog would be a dead end: offer Wi-Fi instead
+                    app.ui.set_login_note("Not connected to a network yet: choose Wi-Fi to join one.".into());
+                    app.login_focus = app.login_buttons().iter().position(|b| *b == "Wi-Fi").unwrap_or(0);
+                    app.ui.set_login_focus(app.login_focus as i32);
+                } else {
+                    // nothing answered on the network: ask for the address
+                    app.ui.set_login_note("No Jellyfin server answered on this network.".into());
+                    app.open_signin(true);
+                }
                 let _ = ui_weak;
             }
         });
@@ -4536,6 +4551,19 @@ fn start(ui_weak: slint::Weak<AppWindow>) {
             slint::Timer::single_shot(Duration::from_secs(5), move || start(w));
         }
     });
+}
+
+/// Back on the sign-in screen from Wi-Fi settings. With no server yet, look for one again:
+/// the network may have just changed.
+fn login_again(app: &mut App) {
+    if !app.api.cfg.server.is_empty() {
+        return quick_connect(app);
+    }
+    app.ui.set_page("login".into());
+    app.ui.set_login_note("Looking for Jellyfin servers on your network…".into());
+    let w = app.ui.as_weak();
+    // start() borrows the app again: run it on the next tick
+    slint::Timer::single_shot(Duration::ZERO, move || start(w));
 }
 
 fn quick_connect(app: &mut App) {

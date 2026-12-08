@@ -70,6 +70,16 @@ pub fn present() -> bool {
         .is_ok_and(|s| s.lines().map(split_terse).any(|f| f[0] == "wifi" && f.get(1).is_some_and(|s| s != "unmanaged")))
 }
 
+/// Whether NetworkManager has a network beyond this device (Wi-Fi, Ethernet, …). A link with
+/// no other machine on it ("local only") doesn't count: no server can answer there.
+pub fn online() -> bool {
+    nmcli(&["-t", "-f", "STATE", "general"]).is_ok_and(|s| is_online(&s))
+}
+
+fn is_online(state: &str) -> bool {
+    matches!(state.trim(), "connected" | "connected (site only)")
+}
+
 /// The network we're connected to, if any.
 pub fn current() -> Option<String> {
     let s = nmcli(&["-t", "-f", "TYPE,STATE,CONNECTION", "device"]).ok()?;
@@ -180,6 +190,12 @@ mod tests {
     fn only_wifi_connections_count_as_known() {
         let out = "Home:802-11-wireless\nWired connection 1:802-3-ethernet\nlo:loopback\nCafé\\:5G:802-11-wireless\n";
         assert_eq!(parse_known(out), ["Home", "Café:5G"]);
+    }
+
+    #[test]
+    fn only_a_real_network_counts_as_online() {
+        assert!(is_online("connected\n") && is_online("connected (site only)"));
+        assert!(!is_online("disconnected") && !is_online("connected (local only)") && !is_online("connecting"));
     }
 
     #[test]

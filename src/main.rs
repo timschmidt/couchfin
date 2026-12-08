@@ -2137,7 +2137,7 @@ impl App {
         {
             self.ui.set_settings_picker_title((*label).into());
             self.ui.set_settings_pick(self.settings_pick as i32);
-            self.ui.set_settings_pick_cur(cur as i32);
+            self.ui.set_settings_pick_cur(self.marked_choice(*id, cur));
             self.ui.set_settings_picker(ModelRc::from(Rc::new(VecModel::from(
                 opts.into_iter().map(SharedString::from).collect::<Vec<_>>(),
             ))));
@@ -2147,6 +2147,12 @@ impl App {
         self.ui.set_settings_pane(if pane == 3 { 1 } else { pane } as i32);
         self.ui.set_settings_focus(focus as i32);
         self.ui.set_page("settings".into());
+    }
+
+    /// Which choice of a list setting gets the ✓: for Wi-Fi none, until a network is joined
+    /// (the list then opens on the strongest network, but that one isn't "current").
+    fn marked_choice(&self, id: SettingId, cur: usize) -> i32 {
+        if matches!(id, SettingId::Wifi) && !self.wifi_nets.iter().any(|n| n.in_use) { -1 } else { cur as i32 }
     }
 
     /// The choices of a list setting, and which one is current. None for switches and buttons.
@@ -4881,6 +4887,16 @@ mod tests {
         keys(&mut a, "back");
         assert!(a.signin.is_none() && !a.ui.get_signin_open());
         assert!(matches!(a.page, Page::Settings { .. }), "back on Settings");
+    }
+
+    #[test]
+    fn no_wifi_network_is_ticked_before_one_is_joined() {
+        let mut a = app(cfg(false));
+        let net = |ssid: &str, in_use| wifi::Net { ssid: ssid.into(), signal: 70, secure: true, in_use, known: false };
+        a.wifi_nets = vec![net("Home", false), net("Cafe", false)];
+        assert_eq!(a.marked_choice(SettingId::Wifi, 0), -1, "not connected: nothing ticked");
+        a.wifi_nets = vec![net("Cafe", true), net("Home", false)];
+        assert_eq!(a.marked_choice(SettingId::Wifi, 0), 0);
     }
 
     #[test]

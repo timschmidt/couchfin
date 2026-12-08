@@ -94,15 +94,49 @@ pub fn conversion(p: &Playback, mode: &str) -> Option<i64> {
         return None;
     }
     let pi = is_raspberry_pi_wayland();
-    let max = if pi { 1080 } else { 2160 };
+    let nebula = is_nebula();
+    // the Nebula's picture is 720p: a conversion needs no more
+    let max = if nebula {
+        720
+    } else if pi {
+        1080
+    } else {
+        2160
+    };
     match mode {
         "never" => None,
         "always" => Some(max),
+        _ if nebula => (p.height > 720 && !nebula_decodes(p) && heavy_in_software(p)).then_some(max),
         _ => {
             let too_heavy = p.video_codec.starts_with("rv") || p.video_codec == "av1";
             (pi && too_heavy && p.height > 720).then_some(max)
         }
     }
+}
+
+/// The Anker Nebula Capsule II (Amlogic S905X, Cortex-A53), with the amvdec decoders.
+fn is_nebula() -> bool {
+    static NEBULA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEBULA
+        .get_or_init(|| std::fs::read_to_string("/proc/device-tree/model").is_ok_and(|m| m.contains("Nebula Capsule")))
+}
+
+/// What the S905X decodes in hardware (amvdec, measured 2026-12-08: H.264 and HEVC to 4K,
+/// VP9, MPEG-2 and 10-bit HEVC with no dropped frames at ~20 % CPU).
+fn nebula_decodes(p: &Playback) -> bool {
+    match p.video_codec.as_str() {
+        "h264" | "vp9" => p.bit_depth <= 8,
+        "hevc" => p.bit_depth <= 10,
+        "mpeg1video" | "mpeg2video" | "vc1" | "wmv3" => true,
+        _ => false,
+    }
+}
+
+/// Codecs four Cortex-A53 cores can't decode in time above 720p. Older ones (MPEG-4 Part 2,
+/// MJPEG, ...) are cheap enough in software.
+fn heavy_in_software(p: &Playback) -> bool {
+    matches!(p.video_codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "vvc" | "h266")
+        || p.video_codec.starts_with("rv")
 }
 
 /// Web videos (YouTube trailers) need yt-dlp, which mpv runs by itself.
@@ -1279,6 +1313,20 @@ mod tests {
         play(api, p, 0.0, None, quiet).await.unwrap();
         assert!(t0.elapsed() < Duration::from_secs(9), "back after {:?}", t0.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_nebula_converts_only_what_it_cant_decode() {
+        let p = |c: &str, depth: i64, h: i64| Playback { bit_depth: depth, ..playback(c, h) };
+        for hw in
+            [p("h264", 8, 2160), p("hevc", 10, 2160), p("vp9", 8, 1080), p("mpeg2video", 8, 1080), p("vc1", 8, 1080)]
+        {
+            assert!(nebula_decodes(&hw), "{}", hw.video_codec);
+        }
+        for sw in [p("h264", 10, 1080), p("vp9", 10, 2160), p("av1", 8, 1080), p("hevc", 12, 1080)] {
+            assert!(!nebula_decodes(&sw) && heavy_in_software(&sw), "{}", sw.video_codec);
+        }
+        assert!(!heavy_in_software(&p("mpeg4", 8, 1080)), "cheap in software");
     }
 
     #[test]

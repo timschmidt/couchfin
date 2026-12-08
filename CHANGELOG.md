@@ -6,6 +6,23 @@ All notable changes are listed here. The format follows
 
 ## Unreleased
 
+- Hardware-decoded video can go zero-copy to the compositor where the device's session says
+  which codecs are safe for it: `COUCHFIN_ZEROCOPY` names mpv's hwdec, and
+  `COUCHFIN_ZEROCOPY_CODECS` lists `codec:max-bit-depth` (Anker Nebula: `v4l2request`,
+  `h264:8,hevc:10,mpeg2video:8`). Those play with `--vo=dmabuf-wayland`, the rest take mpv.conf's
+  hwdec instead of `auto-safe`. On the Nebula this is hardware decoding with the right colours at
+  the least CPU (1080p H.264 ~38 % of one core, 4K HEVC ~48 %); before, playback there was
+  software (`auto-safe` doesn't include the V4L2 request decoders) and mpv's own GL output
+  showed hardware frames with a red cast.
+- Screen mirroring: lower and steadier latency. The player probes only 0.05 s (the daemon now
+  starts the stream at a key frame with its parameters), selects the sound explicitly (mpv left
+  GNOME Network Displays' audio off, and then timed the picture by a clock that started half a
+  second late), plays zero-copy where available, and catches up after Wi-Fi stalls: over its
+  IPC socket it watches the backlog (newest demuxed time minus the playing position) and plays
+  at 1.15x (1.25x past 0.8 s, pitch kept) until it is under 0.2 s. Measured on the Anker
+  Nebula from arrival to screen: 0.19 s over USB; over Wi-Fi Direct 0.29 s median, 0.37 s at
+  most (was 0.49 s, up to 1.8 s). Software decoding, if it comes to that, uses four slice
+  threads.
 - Screen mirroring is on the sign-in screen too (next to Wi-Fi): it needs no server or
   network. The player reads the daemon's MPEG-TS from `udp://127.0.0.1` (the daemon unwraps
   the RTP), probes long enough to find the stream when it joins between key frames, asks for

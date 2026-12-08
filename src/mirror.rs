@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
@@ -81,26 +82,104 @@ pub fn mpv_args(port: u16, peer: &str, dir: &std::path::Path) -> Result<Vec<Stri
         "--cache=no".into(),
         // the low-latency profile has no audio buffer at all: the sound stutters
         "--audio-buffer=0.1".into(),
-        // frames before the first key frame fail to decode; mpv would give up on the
-        // hardware decoder after 3 of them and decode in software from then on
-        "--hwdec-software-fallback=90".into(),
-        // the player joins mid-stream: the video's parameters only come with the next key
-        // frame, which is asked for (below) but takes a moment
-        "--demuxer-lavf-analyzeduration=3".into(),
-        "--demuxer-lavf-probesize=10000000".into(),
+        // software decoding, if it comes to that: four threads, one slice each (sources
+        // encode for low latency in slices), which unlike frame threads adds no delay
+        "--vd-lavc-threads=4".into(),
+        "--vd-lavc-o=thread_type=slice".into(),
+        // the daemon starts the stream at a key frame with its parameters, so the least look
+        // finds everything; what's probed is played late by as long, for the whole session
+        // (arrival to screen, measured over USB: 0.25 s at 0.5 s/1 MB, 0.19 s at this)
+        "--demuxer-lavf-analyzeduration=0.05".into(),
+        "--demuxer-lavf-probesize=32768".into(),
+        // the sound: mpv leaves it off for some sources (GNOME Network Displays': its
+        // track is announced before any of it comes), and then times the picture by a clock
+        // that started half a second late
+        "--aid=1".into(),
         "--osd-level=1".into(),
         "--osd-font-size=40".into(),
         "--cursor-autohide=always".into(),
         "--quiet".into(),
         "--msg-level=all=warn".into(),
         format!("--force-media-title={}", if peer.is_empty() { "Screen mirroring" } else { peer }),
+        // for catching up (session())
+        format!("--input-ipc-server={}", dir.join(IPC).display()),
     ];
+    // Miracast is 8-bit H.264
+    match crate::player::zero_copy("h264", 8) {
+        Some(hwdec) => a.extend([
+            "--vo=dmabuf-wayland".into(),
+            format!("--hwdec={hwdec}"),
+            // that output can't show software frames: the decoder rides out damage (a lost
+            // packet; the daemon asks for a key frame) instead
+            "--hwdec-software-fallback=no".into(),
+        ]),
+        // the daemon starts the stream at a key frame, so the hardware decoder fails only on
+        // damage: after a few failures, software from then on, rather than a garbled picture
+        None => a.push("--hwdec-software-fallback=5".into()),
+    }
     if let Ok(extra) = std::env::var("COUCHFIN_MPV_ARGS") {
         a.extend(extra.split_whitespace().map(String::from));
     }
     // ~9 MB of UDP queue (in 188-byte packets), and an overflow is a glitch, not the end
     a.push(format!("udp://127.0.0.1:{port}?fifo_size=50000&overrun_nonfatal=1"));
     Ok(a)
+}
+
+const IPC: &str = "mirror-ipc.sock";
+
+/// The playing speed for a backlog (seconds the newest received picture is ahead of the one
+/// on screen). A stream played at its own pace never makes up a delay: a Wi-Fi stall starves
+/// the sound, mpv's clock waits for it, and from then on everything is that much later. So
+/// a little faster (pitch kept) while behind, back to normal once caught up. A stream that
+/// keeps up has 0.10-0.14 s of backlog (measured: decoding and the sound's buffer).
+pub fn catch_up_speed(backlog: f64, now: f64) -> f64 {
+    if backlog > 0.8 {
+        1.25
+    } else if backlog > 0.35 {
+        now.max(1.15)
+    } else if backlog < 0.2 {
+        1.0
+    } else {
+        now
+    }
+}
+
+/// mpv's JSON IPC, just for the backlog and the speed.
+struct Ipc {
+    lines: tokio::io::Lines<BufReader<OwnedReadHalf>>,
+    w: OwnedWriteHalf,
+    speed: f64,
+}
+
+impl Ipc {
+    async fn connect() -> Option<Ipc> {
+        let s = UnixStream::connect(crate::player::run_dir().ok()?.join(IPC)).await.ok()?;
+        let (r, w) = s.into_split();
+        Some(Ipc { lines: BufReader::new(r).lines(), w, speed: 1.0 })
+    }
+
+    async fn get(&mut self, prop: &str) -> Option<f64> {
+        let q = serde_json::json!({ "command": ["get_property", prop], "request_id": 1 });
+        self.w.write_all(format!("{q}\n").as_bytes()).await.ok()?;
+        loop {
+            let v: serde_json::Value = serde_json::from_str(&self.lines.next_line().await.ok()??).ok()?;
+            if v.get("request_id").and_then(|i| i.as_u64()) == Some(1) {
+                return v.get("data").and_then(|d| d.as_f64());
+            }
+        }
+    }
+
+    /// One look at the backlog, and the speed set to match. None: mpv isn't answering.
+    async fn catch_up(&mut self) -> Option<()> {
+        let backlog = self.get("demuxer-cache-time").await? - self.get("time-pos").await?;
+        let speed = catch_up_speed(backlog, self.speed);
+        if speed != self.speed {
+            let q = serde_json::json!({ "command": ["set_property", "speed", speed], "request_id": 2 });
+            self.w.write_all(format!("{q}\n").as_bytes()).await.ok()?;
+            self.speed = speed;
+        }
+        Some(())
+    }
 }
 
 fn player(port: u16, peer: &str) -> Result<Child> {
@@ -140,6 +219,8 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
     let mut mpv: Option<Child> = None;
     let mut idr_at = None;
     let mut idr_left = 0;
+    let mut ipc: Option<Ipc> = None;
+    let mut look_at = None;
     loop {
         tokio::select! {
             _ = &mut stop => break,
@@ -157,6 +238,8 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
                         match player(*port, peer) {
                             Ok(c) => {
                                 mpv = Some(c);
+                                ipc = None;
+                                look_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                                 // mpv joins mid-stream: key frames once it's listening, twice in
                                 // case the first comes before mpv reads its socket
                                 idr_at = Some(tokio::time::Instant::now() + Duration::from_millis(1000));
@@ -173,6 +256,8 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
                             let _ = old.kill().await;
                         }
                         idr_at = None;
+                        ipc = None;
+                        look_at = None;
                     }
                     _ => {}
                 }
@@ -182,6 +267,18 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
                 // Back while watching: the viewer is done with mirroring
                 mpv = None;
                 break;
+            }
+            _ = sleep_until(look_at) => {
+                look_at = Some(tokio::time::Instant::now() + Duration::from_millis(500));
+                if ipc.is_none() {
+                    ipc = Ipc::connect().await;
+                }
+                if let Some(i) = ipc.as_mut() {
+                    let answered = tokio::time::timeout(Duration::from_millis(300), i.catch_up()).await;
+                    if !matches!(answered, Ok(Some(()))) {
+                        ipc = None; // gone or stuck: connect again next time
+                    }
+                }
             }
             _ = sleep_until(idr_at) => {
                 idr_left -= 1;
@@ -209,6 +306,17 @@ mod tests {
         assert_eq!(parse("ended The source disconnected"), Some(Event::Ended("The source disconnected".into())));
         assert_eq!(parse("play x y"), None);
         assert_eq!(parse("hello"), None);
+    }
+
+    #[test]
+    fn behind_means_faster_until_caught_up() {
+        assert_eq!(catch_up_speed(0.14, 1.0), 1.0); // keeping up
+        assert_eq!(catch_up_speed(0.3, 1.0), 1.0);
+        assert_eq!(catch_up_speed(0.4, 1.0), 1.15);
+        assert_eq!(catch_up_speed(0.25, 1.15), 1.15); // not yet caught up
+        assert_eq!(catch_up_speed(0.15, 1.15), 1.0);
+        assert_eq!(catch_up_speed(1.5, 1.0), 1.25);
+        assert_eq!(catch_up_speed(0.5, 1.25), 1.25);
     }
 
     #[test]

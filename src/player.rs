@@ -79,6 +79,23 @@ pub(crate) fn mpv_program() -> std::ffi::OsString {
 }
 
 /// Pi-specific mpv video settings only make sense on a Raspberry Pi under Wayland.
+/// Zero-copy decoding the device's session announces: `COUCHFIN_ZEROCOPY` names mpv's hwdec
+/// (frames go to the compositor as dmabufs, `--vo=dmabuf-wayland`), `COUCHFIN_ZEROCOPY_CODECS`
+/// what it decodes, as `codec:max-bit-depth` (e.g. `h264:8,hevc:10`). That output shows only
+/// hardware frames: a stream the decoder can't take would stay black, so it's only for these.
+pub fn zero_copy(codec: &str, bit_depth: i64) -> Option<String> {
+    let hwdec = std::env::var("COUCHFIN_ZEROCOPY").ok().filter(|h| !h.is_empty())?;
+    let codecs = std::env::var("COUCHFIN_ZEROCOPY_CODECS").unwrap_or_default();
+    zero_copy_in(&codecs, codec, bit_depth).then_some(hwdec)
+}
+
+fn zero_copy_in(codecs: &str, codec: &str, bit_depth: i64) -> bool {
+    codecs
+        .split(',')
+        .filter_map(|c| c.trim().split_once(':'))
+        .any(|(c, depth)| c == codec && depth.parse::<i64>().is_ok_and(|d| bit_depth <= d.max(8)))
+}
+
 fn is_raspberry_pi_wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         && std::fs::read_to_string("/proc/device-tree/model").is_ok_and(|m| m.contains("Raspberry Pi"))
@@ -450,9 +467,12 @@ fn mpv_args(
                 "--vd-lavc-threads=4".into(),
             ]);
         }
-    } else {
+    } else if let Some(hwdec) = zero_copy(&p.video_codec, p.bit_depth) {
+        a.extend(["--vo=dmabuf-wayland".into(), format!("--hwdec={hwdec}")]);
+    } else if std::env::var_os("COUCHFIN_ZEROCOPY").is_none() {
         a.push("--hwdec=auto-safe".into());
     }
+    // (with zero-copy announced, other codecs take mpv.conf's hwdec: the device's own choice)
     if let Ok(extra) = std::env::var("COUCHFIN_MPV_ARGS") {
         a.extend(extra.split_whitespace().map(String::from));
     }
@@ -952,6 +972,17 @@ async fn choose_tracks(ipc: &mut Ipc, tracks: &[Value], ext: &[(String, &SubTrac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_copy_codecs_are_matched_with_their_depth() {
+        let list = "h264:8, hevc:10,mpeg2video:8";
+        assert!(zero_copy_in(list, "h264", 8));
+        assert!(!zero_copy_in(list, "h264", 10));
+        assert!(zero_copy_in(list, "hevc", 10));
+        assert!(zero_copy_in(list, "mpeg2video", 0)); // depth unknown: 8
+        assert!(!zero_copy_in(list, "av1", 8));
+        assert!(!zero_copy_in("", "h264", 8));
+    }
 
     fn prefs(p: &[&str]) -> Vec<String> {
         p.iter().map(|s| s.to_string()).collect()

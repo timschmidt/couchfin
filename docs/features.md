@@ -72,3 +72,12 @@
   back, scroll with the wheel, F11 for full screen
 - Chooses the best mpv video path for each codec on the Raspberry Pi (see
   [docs/raspberry-pi.md](raspberry-pi.md))
+- **Wi-Fi** (Settings → Wi-Fi, where NetworkManager runs): networks in range, saved ones
+  join with OK, a new one asks for its password on the on-screen keyboard
+- **WireGuard VPN** (Settings → VPN, where NetworkManager runs): add a tunnel by pasting its
+  `.conf` on a phone or computer (a page on the local network, shown with a QR code), turn it
+  on or off, and optionally connect it before Jellyfin when Couchfin starts
+- **Screen mirroring** (Home → Apps, where a Miracast sink daemon runs, such as the Anker Nebula
+  port's `nebula-miracast`): a Windows PC (Win+K) or an Android phone (Cast, Smart View) shows
+  its screen by Wi-Fi Direct, played by mpv with the device's hardware decoder; Back ends it
+- `COUCHFIN_MPV` chooses the mpv binary (a build with the platform's hardware decoders, say)

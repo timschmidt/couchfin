@@ -20,7 +20,7 @@ const CONTROLS_LUA: &str = include_str!("../assets/couchfin.lua");
 /// A per-user private folder for the mpv socket, input.conf, control-bar script and log:
 /// `$XDG_RUNTIME_DIR/couchfin` (Linux) or `~/.cache/couchfin/run`. Never a shared /tmp path,
 /// so another local user can't plant a script there or watch the socket.
-fn run_dir() -> Result<std::path::PathBuf> {
+pub(crate) fn run_dir() -> Result<std::path::PathBuf> {
     let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(d) if !d.is_empty() => std::path::PathBuf::from(d).join("couchfin"),
         _ => {
@@ -38,7 +38,7 @@ fn run_dir() -> Result<std::path::PathBuf> {
 
 /// Where mpv's log is kept: `$XDG_STATE_HOME/couchfin` or `~/.local/state/couchfin`. Not the
 /// runtime folder, which is memory-backed and gone after a reboot — just when it's needed.
-fn log_dir() -> std::path::PathBuf {
+pub(crate) fn log_dir() -> std::path::PathBuf {
     let dir = match std::env::var_os("XDG_STATE_HOME") {
         Some(d) if !d.is_empty() => std::path::PathBuf::from(d).join("couchfin"),
         _ => std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into()))
@@ -51,7 +51,7 @@ fn log_dir() -> std::path::PathBuf {
 }
 
 /// A new, empty log file; the previous video's log is kept as `<name>.1`.
-fn fresh_log(dir: &std::path::Path, name: &str) -> Result<std::fs::File> {
+pub(crate) fn fresh_log(dir: &std::path::Path, name: &str) -> Result<std::fs::File> {
     let path = dir.join(name);
     if path.exists() {
         let _ = std::fs::rename(&path, dir.join(format!("{name}.1")));
@@ -70,6 +70,12 @@ fn end_note(reason: &str, file_error: &Value, pos: f64) -> String {
         }
         other => format!("ended ({other}) at {pos:.1}s"),
     }
+}
+
+/// The mpv to run: `COUCHFIN_MPV` if set (a build with the platform's hardware decoders, say),
+/// else `mpv` from PATH.
+pub(crate) fn mpv_program() -> std::ffi::OsString {
+    std::env::var_os("COUCHFIN_MPV").filter(|p| !p.is_empty()).unwrap_or_else(|| "mpv".into())
 }
 
 /// Pi-specific mpv video settings only make sense on a Raspberry Pi under Wayland.
@@ -450,7 +456,7 @@ pub async fn play(api: Jellyfin, p: Playback, start: f64, next: Option<String>, 
     let _ = std::fs::remove_file(&sock);
     // mpv prints its messages on stdout and stderr: both go to the log
     let log = fresh_log(&log_dir(), "mpv.log")?;
-    let mut child = Command::new("mpv")
+    let mut child = Command::new(mpv_program())
         .args(mpv_args(&p, start, &dir, &api.cfg.player_keys, (api.cfg.sub_scale, api.cfg.sub_pos))?)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)

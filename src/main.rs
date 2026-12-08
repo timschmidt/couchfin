@@ -9,6 +9,7 @@
 mod api;
 mod collate;
 mod imgcache;
+mod mirror;
 mod player;
 mod projector;
 mod remote;
@@ -454,6 +455,29 @@ struct Notice {
 }
 
 /// `text` as a QR code image, black on white with a quiet zone, 6 pixels a module.
+/// What a mirroring source sees this machine as: the device's model (as the device tree
+/// names it, "Anker Nebula Capsule II"), else the host name. Wi-Fi Direct allows 32 bytes.
+fn mirror_name() -> String {
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    let model = model.trim_end_matches('\0').trim();
+    let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let name = if !model.is_empty() {
+        model
+    } else if !host.trim().is_empty() {
+        host.trim()
+    } else {
+        "Couchfin"
+    };
+    let mut n = String::new();
+    for c in name.chars() {
+        if n.len() + c.len_utf8() > 32 {
+            break;
+        }
+        n.push(c);
+    }
+    n
+}
+
 fn qr_image(text: &str) -> slint::Image {
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return slint::Image::default() };
     let w = code.width();
@@ -873,8 +897,8 @@ impl App {
             }
             .into(),
             overview: it.overview.clone().into(),
-            app: it.kind == "App",
-            tint: if it.kind == "App" { app_tint(&it.title) } else { Default::default() },
+            app: matches!(it.kind.as_str(), "App" | "Mirror"),
+            tint: if matches!(it.kind.as_str(), "App" | "Mirror") { app_tint(&it.title) } else { Default::default() },
             progress: it.progress,
             played: it.played,
             unplayed: it.unplayed,
@@ -1129,7 +1153,7 @@ impl App {
         self.ui.set_hero_subtitle(subtitle.into());
         let meta = match it.kind.as_str() {
             "CollectionFolder" | "UserView" | "Folder" | "BoxSet" => "Library".to_string(),
-            "App" => "App".to_string(),
+            "App" | "Mirror" => "App".to_string(),
             _ => it.meta.clone(),
         };
         self.ui.set_hero_meta(meta.into());
@@ -1275,6 +1299,7 @@ impl App {
             "Movie" | "Video" | "MusicVideo" => self.open_detail(it),
             "Episode" => self.open_chooser(it),
             "App" => self.launch_app(&it),
+            "Mirror" => self.open_mirror(),
             _ => self.open_grid(it), // libraries, collections, folders
         }
     }
@@ -1916,6 +1941,60 @@ impl App {
             }
             app.vpn_refresh();
         });
+    }
+
+    /// Home → Apps → Screen mirroring: waits for a phone or computer (Miracast) and shows its
+    /// screen; Back ends the picture and mirroring with it.
+    fn open_mirror(&mut self) {
+        let name = mirror_name();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.notice = Some(Notice { stop: Some(tx) });
+        self.ui.set_notice_qr(slint::Image::default());
+        self.mirror_notice("Getting ready…");
+        spawn(
+            async move {
+                mirror::session(name, rx, |ev| {
+                    let _ = slint::invoke_from_event_loop(move || with_app(|a| a.mirror_event(ev)));
+                })
+                .await
+            },
+            |app, r| {
+                app.close_notice();
+                if let Err(e) = r {
+                    app.status(format!("Screen mirroring: {e:#}"));
+                }
+            },
+        );
+    }
+
+    fn mirror_notice(&mut self, state: &str) {
+        self.ui.set_notice_title("Screen mirroring".into());
+        self.ui.set_notice_text(state.into());
+        self.ui.set_notice_open(true);
+    }
+
+    fn mirror_event(&mut self, ev: mirror::Event) {
+        if self.notice.is_none() {
+            return; // closed meanwhile
+        }
+        let how = |name: &str| {
+            format!(
+                "Waiting for a phone or computer. Choose \"{name}\" on it:\n\n\
+                 •  Windows: press Win+K (Cast)\n\
+                 •  Android: Cast, Smart View or Screen mirroring in the quick settings\n\n\
+                 It connects by Wi-Fi Direct: no shared network needed. Back here, or while \
+                 watching, ends mirroring."
+            )
+        };
+        match ev {
+            mirror::Event::Listening(name) => self.mirror_notice(&how(&name)),
+            mirror::Event::Connecting(peer) => self.mirror_notice(&format!("Connecting to {peer}…")),
+            mirror::Event::Playing(..) => self.ui.set_notice_open(false),
+            mirror::Event::Ended(why) | mirror::Event::Error(why) => {
+                let text = format!("{why}.\n\n{}", how(&mirror_name()));
+                self.mirror_notice(&text)
+            }
+        }
     }
 
     fn close_notice(&mut self) {
@@ -4021,7 +4100,9 @@ impl App {
     /// The Menu key: choices for the focused title.
     fn open_focused_menu(&mut self) -> bool {
         match self.focused_item() {
-            Some((it, from)) if !matches!(it.kind.as_str(), "App" | "CollectionFolder" | "UserView" | "Folder") => {
+            Some((it, from))
+                if !matches!(it.kind.as_str(), "App" | "Mirror" | "CollectionFolder" | "UserView" | "Folder") =>
+            {
                 self.open_menu(it, from);
                 true
             }

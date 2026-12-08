@@ -889,20 +889,27 @@ impl Jellyfin {
         if !views_v.is_empty() {
             shelves.push(Shelf { title: "Libraries".into(), wide: true, items: views_v });
         }
-        if !self.cfg.apps.is_empty() {
-            let apps = self
-                .cfg
-                .apps
-                .iter()
-                .enumerate()
-                .map(|(n, a)| Item {
-                    id: n.to_string(),
-                    kind: "App".into(),
-                    title: a.name.clone(),
-                    image: a.icon_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-                    ..Default::default()
-                })
-                .collect();
+        let mut apps: Vec<Item> = Vec::new();
+        if crate::mirror::available() {
+            // built in where a mirroring service runs (the Anker Nebula port's nebula-miracast)
+            apps.push(Item {
+                id: "mirror".into(),
+                kind: "Mirror".into(),
+                title: "Screen mirroring".into(),
+                overview: "Show a phone's or computer's screen here (Miracast: Cast on Windows with Win+K, \
+                           Cast or Smart View on Android)."
+                    .into(),
+                ..Default::default()
+            });
+        }
+        apps.extend(self.cfg.apps.iter().enumerate().map(|(n, a)| Item {
+            id: n.to_string(),
+            kind: "App".into(),
+            title: a.name.clone(),
+            image: a.icon_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            ..Default::default()
+        }));
+        if !apps.is_empty() {
             shelves.push(Shelf { title: "Apps".into(), wide: true, items: apps });
         }
         for l in latest.into_iter().flatten() {

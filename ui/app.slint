@@ -2509,7 +2509,7 @@ export component AppWindow inherits Window {
             height: 460px;
             border-radius: 14px;
             background: Theme.panel;
-            Rectangle {
+            if root.notice-qr.width > 0: Rectangle {
                 x: 32px;
                 y: (parent.height - self.height) / 2;
                 width: 360px;
@@ -2525,18 +2525,18 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                x: 424px;
+                x: root.notice-qr.width > 0 ? 424px : 48px;
                 y: 36px;
-                width: parent.width - 456px;
+                width: parent.width - self.x - 32px;
                 text: root.notice-title;
                 color: Theme.text;
                 font-size: 28px * Theme.scale;
                 font-weight: 700;
             }
             Text {
-                x: 424px;
+                x: root.notice-qr.width > 0 ? 424px : 48px;
                 y: 36px + 52px * Theme.scale;
-                width: parent.width - 456px;
+                width: parent.width - self.x - 32px;
                 height: parent.height - self.y - 32px;
                 text: root.notice-text;
                 color: Theme.text;

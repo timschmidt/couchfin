@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## Unreleased
 
+- Home → Apps → Screen mirroring, where a Miracast sink daemon runs (`/run/nebula-miracast.sock`,
+  the Anker Nebula port's `nebula-miracast`): waits for a phone or computer to connect by
+  Wi-Fi Direct (Windows: Win+K; Android: Cast or Smart View), says what to do while waiting,
+  and plays the screen with mpv at low latency (RTP/MPEG-TS), asking the source for a key
+  frame once the picture is up. Back ends it.
+- `COUCHFIN_MPV` sets the mpv binary to run.
 - Settings → VPN, where NetworkManager runs: WireGuard tunnels. OK turns the tunnel on or
   off; "Connect before Jellyfin" brings it up when Couchfin starts, before the server is
   contacted. "Add a configuration" serves a one-page form on the local network at an address

@@ -31,8 +31,8 @@ All notable changes are listed here. The format follows
   decoded at ~23 % CPU, no UDP overruns or audio underruns, ended cleanly by the source.
 - On the Anker Nebula Capsule II, "auto" conversion asks the server for 720p H.264 only for
   videos above 720p that the S905X can't decode in hardware and its four Cortex-A53 cores
-  can't keep up with (AV1, 10-bit H.264 or VP9, 12-bit HEVC, RealVideo); H.264, HEVC up to
-  10-bit, VP9, MPEG-2 and VC-1 play directly, up to 4K.
+  can't keep up with (AV1, 10-bit H.264, 12-bit HEVC or VP9, RealVideo); H.264, HEVC and VP9
+  up to 10-bit, MPEG-2 and VC-1 (WMV3 too) play directly, up to 4K.
 - Home → Apps → Screen mirroring, where a Miracast sink daemon runs (`/run/nebula-miracast.sock`,
   the Anker Nebula port's `nebula-miracast`): waits for a phone or computer to connect by
   Wi-Fi Direct (Windows: Win+K; Android: Cast or Smart View), says what to do while waiting,

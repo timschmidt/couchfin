@@ -138,12 +138,13 @@ fn is_nebula() -> bool {
         .get_or_init(|| std::fs::read_to_string("/proc/device-tree/model").is_ok_and(|m| m.contains("Nebula Capsule")))
 }
 
-/// What the S905X decodes in hardware (amvdec, measured 2026-12-08: H.264 and HEVC to 4K,
-/// VP9, MPEG-2 and 10-bit HEVC with no dropped frames at ~20 % CPU).
+/// What the S905X decodes in hardware (amvdec, measured 2026-12-08: H.264, HEVC and VP9 to
+/// 4K, HEVC and VP9 in 10-bit, MPEG-2, VC-1 including interlaced, and WMV3, with no dropped
+/// frames). MPEG-1 is software, but cheap.
 fn nebula_decodes(p: &Playback) -> bool {
     match p.video_codec.as_str() {
-        "h264" | "vp9" => p.bit_depth <= 8,
-        "hevc" => p.bit_depth <= 10,
+        "h264" => p.bit_depth <= 8,
+        "hevc" | "vp9" => p.bit_depth <= 10,
         "mpeg1video" | "mpeg2video" | "vc1" | "wmv3" => true,
         _ => false,
     }
@@ -1349,12 +1350,17 @@ mod tests {
     #[test]
     fn the_nebula_converts_only_what_it_cant_decode() {
         let p = |c: &str, depth: i64, h: i64| Playback { bit_depth: depth, ..playback(c, h) };
-        for hw in
-            [p("h264", 8, 2160), p("hevc", 10, 2160), p("vp9", 8, 1080), p("mpeg2video", 8, 1080), p("vc1", 8, 1080)]
-        {
+        for hw in [
+            p("h264", 8, 2160),
+            p("hevc", 10, 2160),
+            p("vp9", 8, 2160),
+            p("vp9", 10, 1080),
+            p("mpeg2video", 8, 1080),
+            p("vc1", 8, 1080),
+        ] {
             assert!(nebula_decodes(&hw), "{}", hw.video_codec);
         }
-        for sw in [p("h264", 10, 1080), p("vp9", 10, 2160), p("av1", 8, 1080), p("hevc", 12, 1080)] {
+        for sw in [p("h264", 10, 1080), p("vp9", 12, 2160), p("av1", 8, 1080), p("hevc", 12, 1080)] {
             assert!(!nebula_decodes(&sw) && heavy_in_software(&sw), "{}", sw.video_codec);
         }
         assert!(!heavy_in_software(&p("mpeg4", 8, 1080)), "cheap in software");

@@ -102,6 +102,12 @@ pub struct Config {
     pub sub_pos: i32,
     #[serde(default, rename = "libraryViews", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub library_views: std::collections::BTreeMap<String, String>,
+    /// The WireGuard tunnel (a NetworkManager connection, vpn.rs) Settings → VPN works with.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vpn: String,
+    /// Bring `vpn` up before talking to the Jellyfin server.
+    #[serde(default, rename = "vpnFirst")]
+    pub vpn_first: bool,
 }
 
 fn one() -> f32 {

@@ -47,6 +47,8 @@ gethostname = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 deunicode = "1.6.2"
+# Settings → VPN: the import page's address as a QR code
+qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # couchfin-remote (the remote button helper)

@@ -692,6 +692,11 @@ export component AppWindow inherits Window {
     in property <int> detail-sim-col;
 
     // chooser overlay (resume / start over / ...)
+    // a message over everything (Settings → VPN's import address), with a QR code
+    in property <bool> notice-open;
+    in property <string> notice-title;
+    in property <string> notice-text;
+    in property <image> notice-qr;
     in property <bool> chooser-open;
     in property <Card> chooser-card;
     in property <string> chooser-overview;
@@ -2490,6 +2495,53 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- notice
+    if root.notice-open: Rectangle {
+        background: #000000d8;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 80px, 1100px);
+            height: 460px;
+            border-radius: 14px;
+            background: Theme.panel;
+            Rectangle {
+                x: 32px;
+                y: (parent.height - self.height) / 2;
+                width: 360px;
+                height: 360px;
+                border-radius: 8px;
+                background: white;
+                Image {
+                    width: parent.width - 16px;
+                    height: parent.height - 16px;
+                    source: root.notice-qr;
+                    image-fit: contain;
+                    image-rendering: pixelated;
+                }
+            }
+            Text {
+                x: 424px;
+                y: 36px;
+                width: parent.width - 456px;
+                text: root.notice-title;
+                color: Theme.text;
+                font-size: 28px * Theme.scale;
+                font-weight: 700;
+            }
+            Text {
+                x: 424px;
+                y: 36px + 52px * Theme.scale;
+                width: parent.width - 456px;
+                height: parent.height - self.y - 32px;
+                text: root.notice-text;
+                color: Theme.text;
+                font-size: 19px * Theme.scale;
+                wrap: word-wrap;
             }
         }
     }

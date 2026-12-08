@@ -14,6 +14,7 @@ mod projector;
 mod remote;
 mod signin;
 mod sound;
+mod vpn;
 mod wifi;
 
 use api::{Item, Jellyfin, Shelf as ApiShelf};
@@ -439,9 +440,43 @@ fn new_app(ui: &AppWindow, cfg: api::Config, fullscreen: bool) -> App {
         wifi_scanning: false,
         wifi_now: None,
         wifi_from_login: false,
+        vpn_tunnels: vec![],
+        vpn_busy: false,
+        notice: None,
         login_focus: 0,
         wheel: (0.0, 0.0),
     }
+}
+
+/// A message over everything. While it's open, `stop` ends what it's waiting for.
+struct Notice {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// `text` as a QR code image, black on white with a quiet zone, 6 pixels a module.
+fn qr_image(text: &str) -> slint::Image {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return slint::Image::default() };
+    let w = code.width();
+    let colors = code.to_colors();
+    let (scale, quiet) = (6usize, 4usize);
+    let side = (w + 2 * quiet) * scale;
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(side as u32, side as u32);
+    let px = buf.make_mut_slice();
+    for y in 0..side {
+        for x in 0..side {
+            let (mx, my) = ((x / scale).wrapping_sub(quiet), (y / scale).wrapping_sub(quiet));
+            let dark = mx < w && my < w && colors[my * w + mx] == qrcode::Color::Dark;
+            let v = if dark { 0 } else { 255 };
+            px[y * side + x] = slint::Rgb8Pixel { r: v, g: v, b: v };
+        }
+    }
+    slint::Image::from_rgb8(buf)
+}
+
+/// Whether Settings → VPN applies here (NetworkManager runs; asked once). Never in tests.
+fn vpn_present() -> bool {
+    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(test) && *PRESENT.get_or_init(vpn::available)
 }
 
 /// Whether Settings → Wi-Fi applies here (asked once: it runs nmcli). Never in tests, so they
@@ -532,7 +567,7 @@ enum DetailAction {
     Trailer,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum SettingId {
     Key(u8),
     Conversion,
@@ -564,6 +599,11 @@ enum SettingId {
     HdmiInput,
     // Settings → Wi-Fi (wifi.rs)
     Wifi,
+    // Settings → VPN (vpn.rs)
+    Vpn,
+    VpnFirst,
+    VpnAdd,
+    VpnRemove,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -762,6 +802,11 @@ struct App {
     wifi_now: Option<String>,
     /// Wi-Fi settings were opened from the sign-in screen: Back (or joining) returns there
     wifi_from_login: bool,
+    /// Settings → VPN: NetworkManager's WireGuard tunnels, and whether nmcli is busy with one
+    vpn_tunnels: Vec<vpn::Tunnel>,
+    vpn_busy: bool,
+    /// a message over everything (Settings → VPN's import address); OK or Back closes it
+    notice: Option<Notice>,
     /// the sign-in page's buttons: 0 = password, 1 = change server
     login_focus: usize,
     /// mouse wheel movement not yet turned into a ▲ ▼ step
@@ -1711,11 +1756,175 @@ impl App {
         if wifi_present() {
             c.push("Wi-Fi");
         }
+        if vpn_present() {
+            c.push("VPN");
+        }
         if projector::present() {
             c.push("Projector");
         }
         c.push("About");
         c
+    }
+
+    /// Settings → VPN: the tunnel and its state, whether it comes up before the server, and
+    /// adding or removing a configuration.
+    fn vpn_rows(&self) -> Vec<(SettingId, &'static str, String, &'static str)> {
+        let c = &self.api.cfg;
+        let cur = self.vpn_tunnels.iter().find(|t| t.name == c.vpn).or(self.vpn_tunnels.first());
+        let state = match (cur, self.vpn_busy) {
+            (_, true) => "…".to_string(),
+            (Some(t), _) => format!("{}  ·  {}", t.name, if t.active { "On" } else { "Off" }),
+            (None, _) => "Not set up".into(),
+        };
+        let mut rows = vec![
+            (
+                SettingId::Vpn,
+                "WireGuard",
+                state,
+                "OK turns the tunnel on or off (with several tunnels, OK lists them). Not set up yet: OK adds one.",
+            ),
+            (
+                SettingId::VpnFirst,
+                "Connect before Jellyfin",
+                if c.vpn_first { "On" } else { "Off" }.into(),
+                "Bring the tunnel up when Couchfin starts, before it talks to the server: for a server at home reached from elsewhere.",
+            ),
+            (
+                SettingId::VpnAdd,
+                "Add a configuration",
+                String::new(),
+                "Shows an address (and a QR code) to open on a phone or computer on the same network. Paste the WireGuard configuration (.conf) your VPN server gave you there.",
+            ),
+        ];
+        if cur.is_some() {
+            rows.push((
+                SettingId::VpnRemove,
+                "Remove the tunnel",
+                String::new(),
+                "Deletes the highlighted tunnel's configuration from this device.",
+            ));
+        }
+        rows
+    }
+
+    /// Re-reads NetworkManager's tunnels in the background; the settings page updates.
+    fn vpn_refresh(&mut self) {
+        spawn(
+            async { tokio::task::spawn_blocking(vpn::tunnels).await.unwrap_or_else(|e| Err(e.to_string())) },
+            |app, r| {
+                match r {
+                    Ok(t) => app.vpn_tunnels = t,
+                    Err(e) => app.status(format!("Couldn't read the VPN settings: {e}")),
+                }
+                if app.api.cfg.vpn.is_empty() || !app.vpn_tunnels.iter().any(|t| t.name == app.api.cfg.vpn) {
+                    app.api.cfg.vpn = app.vpn_tunnels.first().map(|t| t.name.clone()).unwrap_or_default();
+                    app.save_cfg();
+                }
+                if matches!(app.page, Page::Settings { .. }) {
+                    app.render_settings();
+                }
+            },
+        );
+    }
+
+    fn vpn_switch(&mut self, name: &str, on: bool) {
+        if self.vpn_busy {
+            return;
+        }
+        self.vpn_busy = true;
+        self.status(if on { format!("Connecting {name}…") } else { format!("Disconnecting {name}…") });
+        let n = name.to_string();
+        spawn(
+            async move {
+                let n2 = n.clone();
+                let r = tokio::task::spawn_blocking(move || if on { vpn::up(&n2) } else { vpn::down(&n2) })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                (n, r)
+            },
+            move |app, (n, r)| {
+                app.vpn_busy = false;
+                match r {
+                    Ok(()) => app.status(if on { format!("{n} is on") } else { format!("{n} is off") }),
+                    Err(e) => app.status(format!("{n}: {e}")),
+                }
+                app.vpn_refresh();
+            },
+        );
+    }
+
+    fn vpn_remove(&mut self) {
+        let Some(t) = self.vpn_tunnels.iter().find(|t| t.name == self.api.cfg.vpn).cloned() else { return };
+        self.vpn_busy = true;
+        spawn(
+            async move {
+                let name = t.name.clone();
+                let r = tokio::task::spawn_blocking(move || vpn::remove(&t.name))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                (name, r)
+            },
+            |app, (name, r)| {
+                app.vpn_busy = false;
+                match r {
+                    Ok(()) => {
+                        app.api.cfg.vpn.clear();
+                        app.save_cfg();
+                        app.status(format!("{name} removed"));
+                    }
+                    Err(e) => app.status(format!("Couldn't remove {name}: {e}")),
+                }
+                // the highlighted row may be gone
+                if let Page::Settings { cat, pane, .. } = app.page {
+                    app.page = Page::Settings { cat, focus: 0, pane };
+                }
+                app.vpn_refresh();
+            },
+        );
+    }
+
+    /// Serves the WireGuard import page and shows its address; closes itself once a
+    /// configuration has been added.
+    fn open_vpn_import(&mut self) {
+        let Some(ip) = vpn::local_address() else {
+            self.status("Join a network first: the configuration comes from a phone or computer on it");
+            return;
+        };
+        let token = vpn::token();
+        let url = format!("http://{ip}:{}/{token}", vpn::IMPORT_PORT);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.notice = Some(Notice { stop: Some(tx) });
+        self.ui.set_notice_title("Add a WireGuard tunnel".into());
+        self.ui.set_notice_text(
+            format!(
+                "On a phone or computer on this network, open\n\n{url}\n\n(or scan the code) and paste the tunnel's configuration there.\n\nOK or Back closes this."
+            )
+            .into(),
+        );
+        self.ui.set_notice_qr(qr_image(&url));
+        self.ui.set_notice_open(true);
+        spawn(async move { vpn::import_server(token, rx, |c: String| vpn::import(&c)).await }, |app, r| {
+            let added = r.is_ok() && app.notice.as_ref().is_some_and(|n| n.stop.is_some());
+            if let Err(e) = r {
+                app.status(format!("Couldn't serve the import page: {e}"));
+            }
+            app.close_notice();
+            if added {
+                app.api.cfg.vpn = vpn::IMPORTED.into();
+                app.save_cfg();
+                app.status(format!("WireGuard tunnel added as {}", vpn::IMPORTED));
+            }
+            app.vpn_refresh();
+        });
+    }
+
+    fn close_notice(&mut self) {
+        if let Some(mut n) = self.notice.take()
+            && let Some(stop) = n.stop.take()
+        {
+            let _ = stop.send(());
+        }
+        self.ui.set_notice_open(false);
     }
 
     /// Settings → Wi-Fi: the network we're on; OK lists the ones in range.
@@ -1930,6 +2139,7 @@ impl App {
         let cat = match Self::settings_cats().get(cat).copied().unwrap_or("About") {
             "Projector" => return Self::projector_rows(),
             "Wi-Fi" => return self.wifi_rows(),
+            "VPN" => return self.vpn_rows(),
             "Playback" => 0,
             "Remote" => 1,
             "Sound" => 2,
@@ -2214,6 +2424,13 @@ impl App {
             SettingId::ImageMode => (
                 projector::IMAGE_MODE.iter().map(|s| s.to_string()).collect(),
                 projector::get_int("image_mode").map_or(0, |v| v.max(0) as usize),
+            ),
+            SettingId::Vpn => (
+                self.vpn_tunnels
+                    .iter()
+                    .map(|t| format!("{}  ·  {}", t.name, if t.active { "on" } else { "off" }))
+                    .collect(),
+                self.vpn_tunnels.iter().position(|t| t.name == c.vpn).unwrap_or(0),
             ),
             SettingId::Wifi => {
                 let mut l: Vec<String> = self.wifi_nets.iter().map(wifi::Net::label).collect();
@@ -2857,10 +3074,12 @@ impl App {
                 "up" | "down" | "left" => return true,
                 _ => return false,
             }
-            if let Page::Settings { cat, .. } = self.page
-                && Self::settings_cats().get(cat) == Some(&"Wi-Fi")
-            {
-                self.wifi_scan();
+            if let Page::Settings { cat, .. } = self.page {
+                match Self::settings_cats().get(cat) {
+                    Some(&"Wi-Fi") => self.wifi_scan(),
+                    Some(&"VPN") => self.vpn_refresh(),
+                    _ => {}
+                }
             }
             self.render_settings();
             return true;
@@ -2904,6 +3123,16 @@ impl App {
                     self.page = Page::Settings { cat, focus, pane: 1 };
                     self.render_settings();
                     self.wifi_choose(self.settings_pick);
+                    return true;
+                }
+                "ok" if id == SettingId::Vpn => {
+                    self.page = Page::Settings { cat, focus, pane: 1 };
+                    if let Some(t) = self.vpn_tunnels.get(self.settings_pick).cloned() {
+                        self.api.cfg.vpn = t.name.clone();
+                        self.save_cfg();
+                        self.vpn_switch(&t.name, !t.active);
+                    }
+                    self.render_settings();
                     return true;
                 }
                 "ok" if id == SettingId::Pin => {
@@ -3006,6 +3235,37 @@ impl App {
                     self.wifi_scan();
                     self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
                     self.page = Page::Settings { cat, focus, pane: 2 };
+                }
+                SettingId::Vpn => match self.vpn_tunnels.len() {
+                    0 => {
+                        self.open_vpn_import();
+                        return true;
+                    }
+                    1 => {
+                        let t = self.vpn_tunnels[0].clone();
+                        if self.api.cfg.vpn != t.name {
+                            self.api.cfg.vpn = t.name.clone();
+                            self.save_cfg();
+                        }
+                        self.vpn_switch(&t.name, !t.active);
+                    }
+                    _ => {
+                        self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
+                        self.page = Page::Settings { cat, focus, pane: 2 };
+                    }
+                },
+                SettingId::VpnFirst => {
+                    self.api.cfg.vpn_first = !self.api.cfg.vpn_first;
+                    self.after_setting_change();
+                    return true;
+                }
+                SettingId::VpnAdd => {
+                    self.open_vpn_import();
+                    return true;
+                }
+                SettingId::VpnRemove => {
+                    self.vpn_remove();
+                    return true;
                 }
                 _ => {
                     self.settings_pick = self.setting_options(id).map_or(0, |o| o.1);
@@ -4393,6 +4653,12 @@ impl App {
             return true;
         }
         self.arm_saver();
+        if self.notice.is_some() {
+            if matches!(k, "back" | "ok" | "home") {
+                self.close_notice();
+            }
+            return true;
+        }
         // a Wi-Fi password, over Settings or the sign-in screen
         if self.signin.as_ref().is_some_and(|s| s.wifi.is_some()) {
             return self.signin_key(k);
@@ -4503,6 +4769,23 @@ impl App {
 // ---------------------------------------------------------------- login flow
 fn start(ui_weak: slint::Weak<AppWindow>) {
     let api = with_app_get(|a| a.api.clone());
+    // Settings → VPN → Connect before Jellyfin: once per run, before anything else
+    static VPN_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if api.cfg.vpn_first && !api.cfg.vpn.is_empty() && !VPN_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let name = api.cfg.vpn.clone();
+        with_app(|a| a.ui.set_loading_text(format!("Connecting the VPN ({name})…").into()));
+        let n = name.clone();
+        spawn(
+            async move { tokio::task::spawn_blocking(move || vpn::up(&n)).await.unwrap_or_else(|e| Err(e.to_string())) },
+            move |app, r| {
+                if let Err(e) = r {
+                    app.status(format!("VPN {name}: {e} — going on without it"));
+                }
+                slint::Timer::single_shot(Duration::ZERO, move || start(ui_weak));
+            },
+        );
+        return;
+    }
     if api.cfg.server.is_empty() {
         with_app(|a| a.ui.set_loading_text("Looking for Jellyfin servers on your network…".into()));
         let search = async {
@@ -4871,6 +5154,39 @@ mod tests {
         for k in ks.split_whitespace() {
             a.key(k);
         }
+    }
+
+    #[test]
+    fn vpn_rows_show_the_tunnel_and_its_switches() {
+        let mut a = app(cfg(false));
+        let rows = a.vpn_rows();
+        assert_eq!(rows[0].2, "Not set up");
+        assert_eq!(rows.len(), 3, "nothing to remove yet");
+        a.vpn_tunnels = vec![
+            vpn::Tunnel { name: "home".into(), active: false },
+            vpn::Tunnel { name: "office".into(), active: true },
+        ];
+        a.api.cfg.vpn = "office".into();
+        a.api.cfg.vpn_first = true;
+        let rows = a.vpn_rows();
+        assert_eq!(rows[0].2, "office  ·  On");
+        assert_eq!(rows[1].2, "On");
+        assert_eq!(rows[3].0, SettingId::VpnRemove);
+        let (opts, cur) = a.setting_options(SettingId::Vpn).unwrap();
+        assert_eq!(opts, ["home  ·  off", "office  ·  on"]);
+        assert_eq!(cur, 1);
+    }
+
+    #[test]
+    fn a_notice_swallows_keys_until_closed() {
+        let mut a = app(cfg(false));
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        a.notice = Some(Notice { stop: Some(tx) });
+        a.ui.set_notice_open(true);
+        assert!(a.key("down") && a.notice.is_some());
+        a.key("back");
+        assert!(a.notice.is_none() && !a.ui.get_notice_open());
+        assert!(rx.try_recv().is_ok(), "closing stops the import page");
     }
 
     #[test]

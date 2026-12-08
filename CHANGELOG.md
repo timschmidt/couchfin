@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## Unreleased
 
+- Settings → VPN, where NetworkManager runs: WireGuard tunnels. OK turns the tunnel on or
+  off; "Connect before Jellyfin" brings it up when Couchfin starts, before the server is
+  contacted. "Add a configuration" serves a one-page form on the local network at an address
+  with a random token, shown on screen with a QR code: paste the `.conf` from a phone or
+  computer, and it is imported into NetworkManager (`nmcli connection import`, not started
+  automatically). The tunnel can be removed again from the same page.
 - Settings → Wi-Fi, where NetworkManager manages a Wi-Fi device: lists the networks in range
   (strongest first, saved ones marked), joins saved and open networks with OK, and asks for a
   new network's password with the on-screen keyboard (shown as typed: it's entered key by

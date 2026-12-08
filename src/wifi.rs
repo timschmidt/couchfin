@@ -36,7 +36,7 @@ impl Net {
     }
 }
 
-fn nmcli(args: &[&str]) -> Result<String, String> {
+pub(crate) fn nmcli(args: &[&str]) -> Result<String, String> {
     let out = Command::new("nmcli").args(args).output().map_err(|e| format!("nmcli: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -47,7 +47,7 @@ fn nmcli(args: &[&str]) -> Result<String, String> {
 
 /// Splits one line of `nmcli -t` output: fields are separated by `:`, and `:` or `\` inside
 /// a field are escaped with `\`.
-fn split_terse(line: &str) -> Vec<String> {
+pub(crate) fn split_terse(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];
     let mut chars = line.chars();
     while let Some(c) = chars.next() {

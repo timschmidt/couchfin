@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## Unreleased
 
+- Screen mirroring is on the sign-in screen too (next to Wi-Fi): it needs no server or
+  network. The player reads the daemon's MPEG-TS from `udp://127.0.0.1` (the daemon unwraps
+  the RTP), probes long enough to find the stream when it joins between key frames, asks for
+  key frames twice, keeps the hardware decoder through the errors before the first one, and
+  has a little audio buffer. Checked on the Anker Nebula: 1080p30 from a test source, hardware
+  decoded at ~23 % CPU, no UDP overruns or audio underruns, ended cleanly by the source.
 - On the Anker Nebula Capsule II, "auto" conversion asks the server for 720p H.264 only for
   videos above 720p that the S905X can't decode in hardware and its four Cortex-A53 cores
   can't keep up with (AV1, 10-bit H.264 or VP9, 12-bit HEVC, RealVideo); H.264, HEVC up to

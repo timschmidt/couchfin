@@ -3,7 +3,9 @@
 //! The network half is a system daemon, `nebula-miracast` (in the Anker Nebula port's
 //! nebula-utils; any daemon speaking the same protocol works): Wi-Fi Direct pairing and the
 //! WFD session with the source. Couchfin talks to it on a Unix socket, one line per message,
-//! and plays the picture with mpv: MPEG-TS in RTP, sent to a UDP port.
+//! and plays the picture with mpv: MPEG-TS, which the daemon passes on to a UDP port on
+//! 127.0.0.1 after taking off the RTP headers it came in (mpv reads RTP without an SDP
+//! description as damaged MPEG-TS).
 //!
 //!   Couchfin → daemon: `start NAME`, `idr` (ask for a key frame), `stop`
 //!   daemon → Couchfin: `listening NAME`, `connecting PEER`, `play PORT PEER`,
@@ -31,7 +33,7 @@ pub enum Event {
     Listening(String),
     /// a source is pairing
     Connecting(String),
-    /// the picture comes to this UDP port, from this source
+    /// the picture (MPEG-TS) comes to this UDP port on 127.0.0.1, from this source
     Playing(u16, String),
     /// the source left (or the viewer did); waiting for the next one
     Ended(String),
@@ -77,9 +79,15 @@ pub fn mpv_args(port: u16, peer: &str, dir: &std::path::Path) -> Result<Vec<Stri
         format!("--input-conf={}", conf.display()),
         "--profile=low-latency".into(),
         "--cache=no".into(),
-        // MPEG-TS from the first packet: a short look is enough to find the streams
-        "--demuxer-lavf-analyzeduration=0.4".into(),
-        "--demuxer-lavf-probesize=65536".into(),
+        // the low-latency profile has no audio buffer at all: the sound stutters
+        "--audio-buffer=0.1".into(),
+        // frames before the first key frame fail to decode; mpv would give up on the
+        // hardware decoder after 3 of them and decode in software from then on
+        "--hwdec-software-fallback=90".into(),
+        // the player joins mid-stream: the video's parameters only come with the next key
+        // frame, which is asked for (below) but takes a moment
+        "--demuxer-lavf-analyzeduration=3".into(),
+        "--demuxer-lavf-probesize=10000000".into(),
         "--osd-level=1".into(),
         "--osd-font-size=40".into(),
         "--cursor-autohide=always".into(),
@@ -90,7 +98,8 @@ pub fn mpv_args(port: u16, peer: &str, dir: &std::path::Path) -> Result<Vec<Stri
     if let Ok(extra) = std::env::var("COUCHFIN_MPV_ARGS") {
         a.extend(extra.split_whitespace().map(String::from));
     }
-    a.push(format!("rtp://0.0.0.0:{port}"));
+    // ~9 MB of UDP queue (in 188-byte packets), and an overflow is a glitch, not the end
+    a.push(format!("udp://127.0.0.1:{port}?fifo_size=50000&overrun_nonfatal=1"));
     Ok(a)
 }
 
@@ -130,6 +139,7 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
     let mut lines = BufReader::new(r).lines();
     let mut mpv: Option<Child> = None;
     let mut idr_at = None;
+    let mut idr_left = 0;
     loop {
         tokio::select! {
             _ = &mut stop => break,
@@ -147,8 +157,10 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
                         match player(*port, peer) {
                             Ok(c) => {
                                 mpv = Some(c);
-                                // mpv joins mid-stream: a key frame once it's listening
-                                idr_at = Some(tokio::time::Instant::now() + Duration::from_millis(2500));
+                                // mpv joins mid-stream: key frames once it's listening, twice in
+                                // case the first comes before mpv reads its socket
+                                idr_at = Some(tokio::time::Instant::now() + Duration::from_millis(1000));
+                                idr_left = 2;
                             }
                             Err(e) => {
                                 tell(Event::Error(format!("{e:#}")));
@@ -172,7 +184,8 @@ pub async fn session(name: String, mut stop: oneshot::Receiver<()>, tell: impl F
                 break;
             }
             _ = sleep_until(idr_at) => {
-                idr_at = None;
+                idr_left -= 1;
+                idr_at = (idr_left > 0).then(|| tokio::time::Instant::now() + Duration::from_millis(2000));
                 let _ = w.write_all(b"idr\n").await;
             }
         }
@@ -199,11 +212,11 @@ mod tests {
     }
 
     #[test]
-    fn mpv_plays_the_rtp_port_last() {
+    fn mpv_plays_the_udp_port_last() {
         let dir = std::env::temp_dir().join(format!("couchfin-mirror-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let a = mpv_args(1028, "Phone", &dir).unwrap();
-        assert_eq!(a.last().unwrap(), "rtp://0.0.0.0:1028");
+        let a = mpv_args(1029, "Phone", &dir).unwrap();
+        assert!(a.last().unwrap().starts_with("udp://127.0.0.1:1029?"));
         assert!(a.contains(&"--force-media-title=Phone".to_string()));
         assert!(std::fs::read_to_string(dir.join("mirror-input.conf")).unwrap().contains("BS          quit"));
         std::fs::remove_dir_all(&dir).unwrap();

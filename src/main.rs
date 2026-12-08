@@ -2639,7 +2639,16 @@ impl App {
         if wifi_present() {
             b.push("Wi-Fi");
         }
+        // no server or network needed to show a phone's screen
+        if mirror::available() {
+            b.push("Screen mirroring");
+        }
         b
+    }
+
+    fn show_login_buttons(&self) {
+        let b: Vec<slint::SharedString> = self.login_buttons().into_iter().map(Into::into).collect();
+        self.ui.set_login_buttons(ModelRc::new(VecModel::from(b)));
     }
 
     fn open_signin(&mut self, server_only: bool) {
@@ -4769,6 +4778,7 @@ impl App {
                 "ok" => match self.login_buttons().get(self.login_focus).copied() {
                     Some("Change server") => self.open_signin(true),
                     Some("Wi-Fi") => self.open_wifi_from_login(),
+                    Some("Screen mirroring") => self.open_mirror(),
                     _ => self.open_signin(false),
                 },
                 _ => {}
@@ -4888,10 +4898,18 @@ fn start(ui_weak: slint::Weak<AppWindow>) {
                 app.ui.set_page("login".into());
                 app.ui.set_login_code("".into());
                 app.ui.set_login_can_change_server(true);
-                app.ui.set_login_wifi(wifi_present());
+                app.show_login_buttons();
                 if offline {
                     // the server dialog would be a dead end: offer Wi-Fi instead
-                    app.ui.set_login_note("Not connected to a network yet: choose Wi-Fi to join one.".into());
+                    app.ui.set_login_note(
+                        if mirror::available() {
+                            "Not connected to a network yet: choose Wi-Fi to join one, or Screen mirroring \
+                             to show a phone's or computer's screen."
+                        } else {
+                            "Not connected to a network yet: choose Wi-Fi to join one."
+                        }
+                        .into(),
+                    );
                     app.login_focus = app.login_buttons().iter().position(|b| *b == "Wi-Fi").unwrap_or(0);
                     app.ui.set_login_focus(app.login_focus as i32);
                 } else {
@@ -4943,7 +4961,7 @@ fn quick_connect(app: &mut App) {
     app.ui.set_login_code("".into());
     app.ui.set_login_note("".into());
     app.ui.set_login_can_change_server(app.login_return.is_none());
-    app.ui.set_login_wifi(wifi_present());
+    app.show_login_buttons();
     app.login_gen += 1;
     let gen_now = app.login_gen;
     LOGIN_GEN.store(gen_now, std::sync::atomic::Ordering::Relaxed);

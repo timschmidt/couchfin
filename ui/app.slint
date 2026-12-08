@@ -565,7 +565,7 @@ export component AppWindow inherits Window {
     in property <bool> signin-open;
     in property <bool> signin-server-only;
     in property <string> signin-wifi;     // a Wi-Fi network's name: only its password is asked
-    in property <bool> login-wifi;        // the sign-in screen offers Wi-Fi settings
+    in property <[string]> login-buttons: ["Sign in with a password", "Change server"];
     in property <[string]> signin-fields; // server, user, password (shown as dots)
     in property <int> signin-focus;       // 0..2 a field, 3 the button
     in property <int> signin-kb: -1;      // the on-screen keyboard's key, -1 = closed
@@ -918,9 +918,7 @@ export component AppWindow inherits Window {
             alignment: center;
             spacing: 16px;
             padding-top: 18px;
-            for b[i] in root.login-can-change-server
-                ? (root.login-wifi ? ["Sign in with a password", "Change server", "Wi-Fi"] : ["Sign in with a password", "Change server"])
-                : (root.login-wifi ? ["Sign in with a password", "Wi-Fi"] : ["Sign in with a password"]): Rectangle {
+            for b[i] in root.login-buttons: Rectangle {
                 Hit { what: "login"; a: i; b: 0; }
                 width: t.preferred-width + 48px;
                 height: 52px * Theme.scale;
